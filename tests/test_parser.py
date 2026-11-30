@@ -7090,6 +7090,8 @@ def test_qjiang_sensor_ht_002_humidity():
     update = device.update(advertisement)
     assert update.title == "Temperature/Humidity Sensor 9ABC (qjiang.sensor_ht.002)"
     assert update.entity_values[KEY_HUMIDITY].native_value == 15
+
+
 MHO_H413_DEVICE = SensorDeviceInfo(
     name="CO2 Monitor Lite 3456",
     manufacturer="ZenMeasure",
@@ -7128,8 +7130,6 @@ MHO_H413_DEVICE = SensorDeviceInfo(
         ),
     ],
 )
-
-
 def test_Xiaomi_MHO_H413(
     objects: bytes,
     key: str,
