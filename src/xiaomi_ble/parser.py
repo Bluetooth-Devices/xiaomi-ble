@@ -47,7 +47,11 @@ from .devices import (
 )
 from .events import EventDeviceKeys
 from .locks import BLE_LOCK_ACTION, BLE_LOCK_ERROR, BLE_LOCK_METHOD
-from .thermometer import MMCT201Temperature, decode_mmc_t201_temperature
+from .thermometer import (
+    DUPLICATE_PACKET,
+    MMCT201Temperature,
+    decode_mmc_t201_temperature,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -2083,7 +2087,7 @@ class XiaomiBluetoothDeviceData(BluetoothData):
     def __init__(self, bindkey: bytes | None = None) -> None:
         super().__init__()
         self.set_bindkey(bindkey)
-        self._mmc_t201 = MMCT201Temperature()
+        self._mmc_t201: MMCT201Temperature | None = None
         self._packet_id = 0
 
         # Data that we know how to parse but don't yet map to the SensorData model.
@@ -2133,10 +2137,12 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                 device_class=DeviceClass.TEMPERATURE,
             )
         self.update_predefined_sensor(SensorLibrary.BATTERY__PERCENTAGE, battery)
+        if self._mmc_t201 is None:
+            self._mmc_t201 = MMCT201Temperature()
         temperature = self._mmc_t201.update(
             first, second, (self._packet_id, payload), monotonic()
         )
-        if temperature is not None:
+        if temperature is not DUPLICATE_PACKET:
             self.update_predefined_sensor(
                 SensorLibrary.TEMPERATURE__CELSIUS, temperature
             )

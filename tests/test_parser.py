@@ -2779,16 +2779,42 @@ def test_Xiaomi_MMC_T201_1():
 @pytest.mark.parametrize("invalid", [0x7FF0, 0x7FF1, 0x7FF2])
 @pytest.mark.parametrize("first", [2346, 3526])
 def test_mmc_t201_reports_battery_without_invalid_body_temperature(invalid, first):
-    """An invalid T2 leaves T1 and battery available without a body estimate."""
+    """An invalid T2 leaves T1 and battery available and clears the body estimate."""
     payload = bytes.fromhex("7022db000101000000000209002005") + struct.pack(
         "<hhB", first, invalid, 36
     )
     advertisement = bytes_to_service_info(payload, address="02:00:00:00:00:01")
     result = XiaomiBluetoothDeviceData().update(advertisement)
     assert result.entity_values[KEY_BATTERY].native_value == 36
-    assert KEY_TEMPERATURE not in result.entity_values
+    assert result.entity_values[KEY_TEMPERATURE].native_value is None
     assert result.entity_values[KEY_MMC_T201_T1].native_value == first / 100
     assert result.entity_values[KEY_MMC_T201_T2].native_value is None
+
+
+def test_mmc_t201_clears_body_temperature_when_cold_and_skips_duplicates():
+    """Duplicates keep the previous estimate while cold readings publish None."""
+    device = XiaomiBluetoothDeviceData()
+    warm_payload = bytes.fromhex("7022db000101000000000209002005") + struct.pack(
+        "<hhB", 3526, 3427, 81
+    )
+    warm_adv = bytes_to_service_info(warm_payload, address="02:00:00:00:00:01")
+
+    first_result = device.update(warm_adv)
+    assert first_result.entity_values[KEY_TEMPERATURE].native_value == pytest.approx(
+        35.56
+    )
+
+    duplicate_result = device.update(warm_adv)
+    assert duplicate_result.entity_values[
+        KEY_TEMPERATURE
+    ].native_value == pytest.approx(35.56)
+
+    cold_payload = bytes.fromhex("7022db000201000000000209002005") + struct.pack(
+        "<hhB", 2346, 2340, 81
+    )
+    cold_adv = bytes_to_service_info(cold_payload, address="02:00:00:00:00:01")
+    cold_result = device.update(cold_adv)
+    assert cold_result.entity_values[KEY_TEMPERATURE].native_value is None
 
 
 def test_Xiaomi_MMC_W505():

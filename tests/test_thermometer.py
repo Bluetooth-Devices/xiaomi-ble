@@ -2,7 +2,11 @@
 
 import pytest
 
-from xiaomi_ble.thermometer import MMCT201Temperature, decode_mmc_t201_temperature
+from xiaomi_ble.thermometer import (
+    DUPLICATE_PACKET,
+    MMCT201Temperature,
+    decode_mmc_t201_temperature,
+)
 
 
 def sample(
@@ -11,14 +15,14 @@ def sample(
     *,
     first: float | None = 37.0,
     second: float | None = 35.0,
-) -> float | None:
+) -> float | None | object:
     return thermometer.update(first, second, (now % 256, b"test"), now)
 
 
 def test_uses_shared_predictor_and_rebases_after_a_measurement_gap():
     thermometer = MMCT201Temperature()
     assert sample(thermometer, 0) == pytest.approx(37.3)
-    assert sample(thermometer, 0) is None
+    assert sample(thermometer, 0) is DUPLICATE_PACKET
     assert sample(thermometer, 10) == pytest.approx(37.8251512)
     assert sample(thermometer, 300) == pytest.approx(37.8251512)
     assert sample(thermometer, 301) == pytest.approx(37.961464)

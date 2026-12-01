@@ -1,15 +1,22 @@
 """Stateful temperature estimate for the MMC-T201 thermometer."""
 
 from collections import deque
+from enum import Enum
 from statistics import mean
 
-_INVALID_READING = {0x7FF0, 0x7FF1, 0x7FF2}
+
+class _DuplicatePacket(Enum):
+    VALUE = "duplicate"
+
+
+DUPLICATE_PACKET = _DuplicatePacket.VALUE
 _START_TEMPERATURE = 4.86445 / (2 * 0.07764)
 
 
 def decode_mmc_t201_temperature(raw: int) -> float | None:
     """Convert a valid thermometer channel to Celsius."""
-    if raw in _INVALID_READING or not 0 < raw <= 5000:
+    # Error sentinels (0x7FF0-0x7FF2) fall outside the valid 0.01-50.00 °C range.
+    if not 0 < raw <= 5000:
         return None
     return raw / 100
 
@@ -39,10 +46,10 @@ class MMCT201Temperature:
         second: float | None,
         packet: tuple[int, bytes],
         now: float,
-    ) -> float | None:
-        """Return a body estimate for a new valid sample."""
+    ) -> float | None | _DuplicatePacket:
+        """Return a body estimate, None when unavailable, or DUPLICATE_PACKET."""
         if packet == self._last_packet and now - self._last_packet_at < 10:
-            return None
+            return DUPLICATE_PACKET
         if now - self._last_packet_at > 300:
             self._reset_prediction()
         self._last_packet = packet
@@ -66,7 +73,7 @@ class MMCT201Temperature:
         if first <= 32:
             return None
         if self._has_cold_sample and self._warming_up and self._stable_samples >= 11:
-            primary = self._adjust_stable_temperature(primary, smoothed)
+            primary = self._adjust_stable_temperature(primary)
         return primary
 
     def _predict(
@@ -127,15 +134,13 @@ class MMCT201Temperature:
         self._smoothed_second = smoothed
         return smoothed
 
-    def _adjust_stable_temperature(self, prediction: float, fallback: float) -> float:
+    def _adjust_stable_temperature(self, prediction: float) -> float:
         if self._stable_temperature is None:
             self._stable_temperature = prediction
-        elif self._second_samples:
+        else:
             previous = self._stable_temperature
             step = 0.2 if abs(prediction - previous) > 0.2 else 0.05
             self._stable_temperature = min(
                 max(prediction, previous - step), previous + step
             )
-        else:
-            return fallback
         return self._stable_temperature
