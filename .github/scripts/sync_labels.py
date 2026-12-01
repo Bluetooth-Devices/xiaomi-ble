@@ -39,8 +39,7 @@ class GitHubAPI:
         except HTTPError as error:
             detail = error.read().decode(errors="replace")
             raise RuntimeError(
-                f"GitHub API {method} {path} failed with "
-                f"{error.code}: {detail}"
+                f"GitHub API {method} {path} failed with " f"{error.code}: {detail}"
             ) from error
 
     def list_labels(self) -> list[dict]:
