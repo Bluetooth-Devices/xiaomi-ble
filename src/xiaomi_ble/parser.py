@@ -1737,13 +1737,10 @@ def obj5003(
     return {}
 
 
-def obj5412(
-    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+def _update_occupancy_close_range(
+    xobj: bytes, device: XiaomiBluetoothDeviceData
 ) -> dict[str, Any]:
-    """Customized Property"""
-    """ES3 customized-property-2 same as occupancy-status"""
-    if device_type not in ["ES3"]:
-        return {}
+    """Shared close-range occupancy binary sensor (0 - clear, >0 - detected)"""
     device.update_binary_sensor(
         key=BinarySensorDeviceClass.OCCUPANCY + "_close_range",
         native_value=xobj[0] > 0,
@@ -1751,6 +1748,16 @@ def obj5412(
         name="Occupancy close range",
     )
     return {}
+
+
+def obj5412(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """ES3 custom property: occupancy within the user-configured close-range
+    distance (0 - clear, >0 - detected)"""
+    if device_type != "ES3":
+        return {}
+    return _update_occupancy_close_range(xobj, device)
 
 
 def obj5413(
@@ -1758,15 +1765,9 @@ def obj5413(
 ) -> dict[str, Any]:
     """Customized Property"""
     """ES5BB customized-property-2 same as occupancy-status"""
-    if device_type not in ["ES5BB"]:
+    if device_type != "ES5BB":
         return {}
-    device.update_binary_sensor(
-        key=BinarySensorDeviceClass.OCCUPANCY + "_close_range",
-        native_value=xobj[0] > 0,
-        device_class=BinarySensorDeviceClass.OCCUPANCY,
-        name="Occupancy close range",
-    )
-    return {}
+    return _update_occupancy_close_range(xobj, device)
 
 
 def obj5414(
