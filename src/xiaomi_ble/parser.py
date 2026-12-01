@@ -1259,7 +1259,14 @@ def obj484e(
             BinarySensorDeviceClass.OCCUPANCY, xobj[0] == 1
         )
     else:
-        """Translate to: occupancy: bool: 0 - Clear, 1 - Detected"""
+        """
+        Translate to: occupancy: bool: 0 - Clear, 1 - Detected
+
+        For Linptech ES3, the value also indicates the distance used to detect
+        occupancy. The value of xobj[0] is an 8-bit bitmask, where the lowest
+        bit represents a distance of 0–0.75 m, and each subsequent bit represents
+        the next 0.75 m interval. The maximum detection distance is 6 m.
+        """
         device.update_predefined_binary_sensor(
             BinarySensorDeviceClass.OCCUPANCY, xobj[0] > 0
         )
@@ -1730,13 +1737,10 @@ def obj5003(
     return {}
 
 
-def obj5413(
-    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+def _update_occupancy_close_range(
+    xobj: bytes, device: XiaomiBluetoothDeviceData
 ) -> dict[str, Any]:
-    """Customized Property"""
-    """ES5BB customized-property-2 same as occupancy-status"""
-    if device_type not in ["ES5BB"]:
-        return {}
+    """Shared close-range occupancy binary sensor (0 - clear, >0 - detected)"""
     device.update_binary_sensor(
         key=BinarySensorDeviceClass.OCCUPANCY + "_close_range",
         native_value=xobj[0] > 0,
@@ -1744,6 +1748,26 @@ def obj5413(
         name="Occupancy close range",
     )
     return {}
+
+
+def obj5412(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """ES3 custom property: occupancy within the user-configured close-range
+    distance (0 - clear, >0 - detected)"""
+    if device_type != "ES3":
+        return {}
+    return _update_occupancy_close_range(xobj, device)
+
+
+def obj5413(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """Customized Property"""
+    """ES5BB customized-property-2 same as occupancy-status"""
+    if device_type != "ES5BB":
+        return {}
+    return _update_occupancy_close_range(xobj, device)
 
 
 def obj5414(
@@ -2071,6 +2095,7 @@ xiaomi_dataobject_dict = {
     0x4E0D: obj4e0d,
     0x4E0E: obj4e0e,
     0x5003: obj5003,
+    0x5412: obj5412,
     0x5413: obj5413,
     0x5414: obj5414,
     0x5422: obj5422,
