@@ -27,12 +27,13 @@ from .cloud import (
     XiaomiCloudTokenFetch,
     XiaomiCloudTwoFactorAuthenticationException,
 )
-from .devices import SLEEPY_DEVICE_MODELS
+from .devices import SET_TIME_DEVICE_MODELS, SLEEPY_DEVICE_MODELS
 from .parser import EncryptionScheme, XiaomiBluetoothDeviceData
 
 __version__ = "1.25.0"
 
 __all__ = [
+    "SET_TIME_DEVICE_MODELS",
     "SLEEPY_DEVICE_MODELS",
     "EncryptionScheme",
     "XiaomiBluetoothDeviceData",

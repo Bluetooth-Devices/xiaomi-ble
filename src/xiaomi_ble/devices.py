@@ -436,6 +436,12 @@ SLEEPY_DEVICE_MODELS = {
 }
 
 
+# Clocks that accept the current time over a GATT connection
+SET_TIME_DEVICE_MODELS = {
+    "LYWSD02",
+    "LYWSD02MMC",
+}
+
 SCALE_MODELS_WITH_STABILIZED = {
     "MJTZC01YM",  # Smart Scale S400
     "MJTZC02YM",  # Smart Scale S200
