@@ -27,6 +27,7 @@ from sensor_state_data import (
     Units,
 )
 
+from .clock import async_set_lywsd02_time
 from .const import (
     CHARACTERISTIC_BATTERY,
     SERVICE_HHCCJCY10,
@@ -41,6 +42,7 @@ from .const import (
 from .devices import (
     DEVICE_TYPES,
     SCALE_MODELS_WITH_STABILIZED,
+    SET_TIME_DEVICE_MODELS,
     SLEEPY_DEVICE_MODELS,
 )
 from .events import EventDeviceKeys
@@ -2182,6 +2184,9 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         # Until we see a payload, we can't tell if this device is encrypted or not
         self.pending = True
 
+        # The model of the device, known once we see a MiBeacon advertisement
+        self.device_type: str | None = None
+
         # The last service_info we saw that had a payload
         # We keep this to help in reauth flows where we want to reprocess and old
         # value with a new bindkey.
@@ -2783,3 +2788,22 @@ class XiaomiBluetoothDeviceData(BluetoothData):
             self.update_predefined_sensor(SensorLibrary.BATTERY__PERCENTAGE, payload[0])
 
         return self._finish_update()
+
+    @property
+    def supports_set_time(self) -> bool:
+        """Return True if the time of the device can be set with async_set_time."""
+        return self.device_type in SET_TIME_DEVICE_MODELS
+
+    async def async_set_time(
+        self, ble_device: BLEDevice, dt: datetime.datetime
+    ) -> None:
+        """
+        Connect to the device and set its clock to `dt`.
+
+        `dt` must be timezone aware: the device shows the time in that time zone.
+        """
+        if not self.supports_set_time:
+            raise NotImplementedError(
+                f"Setting the time is not supported for {self.device_type}"
+            )
+        await async_set_lywsd02_time(ble_device, dt)
