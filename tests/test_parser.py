@@ -29,6 +29,7 @@ from xiaomi_ble.parser import (
     ExtendedBinarySensorDeviceClass,
     ExtendedSensorDeviceClass,
     XiaomiBluetoothDeviceData,
+    mmc_t201_body_temperature,
     obj4a08,
     obj4a68,
     obj487b,
@@ -2776,13 +2777,28 @@ def test_Xiaomi_MMC_T201_1():
             KEY_TEMPERATURE: SensorValue(
                 name="Temperature",
                 device_key=KEY_TEMPERATURE,
-                native_value=36.87199806168224,
+                native_value=36.431621704000015,
             ),
             KEY_SIGNAL_STRENGTH: SensorValue(
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
     )
+
+
+def test_mmc_t201_body_temperature_matches_app():
+    """Body temperature of MMC-T201 against values shown by the vendor app."""
+    # (skin, outer, shown in the app); the app reads a few seconds apart
+    for temp1, temp2, app in (
+        (37.35, 36.60, 37.93),
+        (37.40, 36.75, 37.91),
+        (37.46, 37.05, 37.87),
+        (37.47, 37.15, 37.86),
+    ):
+        assert mmc_t201_body_temperature(temp1, temp2) == pytest.approx(app, abs=0.04)
+    # below the prediction range and without an outer reading: skin temperature
+    assert mmc_t201_body_temperature(30.0, 29.0) == 30.0
+    assert mmc_t201_body_temperature(37.0, 0.0) == 37.0
 
 
 def test_Xiaomi_MMC_W505():
