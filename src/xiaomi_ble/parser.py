@@ -1009,6 +1009,9 @@ MMC_T201_B = -4.86445
 MMC_T201_C = 0.07764
 MMC_T201_D = 0.454376
 MMC_T201_MAX_DELTA = 1.5
+# raw values from 0x7FF0 up are sensor error codes, not temperatures (the vendor
+# app ignores 0x7FF0 and 0x7FFF; 0x7FF2 is sent by the outer sensor off-body)
+MMC_T201_ERROR_FROM = 0x7FF0
 # The app only predicts above the vertex of the quadratic (about 31.33 °C)
 MMC_T201_PREDICT_FROM = -MMC_T201_B / (2 * MMC_T201_C)
 
@@ -1038,10 +1041,13 @@ def obj2000(
     """Body temperature"""
     if len(xobj) == 5:
         temp1, temp2, bat = TTB_STRUCT(xobj)
-        device.update_predefined_sensor(
-            SensorLibrary.TEMPERATURE__CELSIUS,
-            mmc_t201_body_temperature(temp1 / 100, temp2 / 100),
-        )
+        if temp1 < MMC_T201_ERROR_FROM:
+            if temp2 >= MMC_T201_ERROR_FROM:
+                temp2 = 0  # no valid outer reading: skin temperature only
+            device.update_predefined_sensor(
+                SensorLibrary.TEMPERATURE__CELSIUS,
+                mmc_t201_body_temperature(temp1 / 100, temp2 / 100),
+            )
         device.update_predefined_sensor(SensorLibrary.BATTERY__PERCENTAGE, bat)
     return {}
 
