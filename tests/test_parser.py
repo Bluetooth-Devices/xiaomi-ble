@@ -5482,6 +5482,168 @@ def test_Xiaomi_Scale_S400_MJTZC01YM_product_id_4fc2():
     assert device.device_type == "MJTZC01YM"
 
 
+def test_Xiaomi_Scale_4_Pro_MJTZC05YM():
+    """Test Xiaomi parser for Xiaomi Body Composition Scale 4 Pro MJTZC05YM."""
+    data_string = b'HY\x98\x8c\n\x07\x9ds[\x08\xbe\x0c^\x97f\xc1\x8b\x00\x00\x00_"[-'
+    advertisement = bytes_to_service_info(data_string, address="24:64:77:AA:BB:CC")
+    bindkey = "00112233445566778899aabbccddeeff"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Body Composition Scale 4 Pro BBCC (MJTZC05YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Body Composition Scale 4 Pro BBCC",
+                manufacturer="Xiaomi",
+                model="MJTZC05YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_MASS: SensorDescription(
+                device_key=KEY_MASS,
+                device_class=DeviceClass.MASS,
+                native_unit_of_measurement=Units.MASS_KILOGRAMS,
+            ),
+            KEY_IMPEDANCE_LOW: SensorDescription(
+                device_key=KEY_IMPEDANCE_LOW,
+                device_class=ExtendedSensorDeviceClass.IMPEDANCE_LOW,
+                native_unit_of_measurement=Units.OHM,
+            ),
+            KEY_HEART_RATE: SensorDescription(
+                device_key=KEY_HEART_RATE,
+                device_class=ExtendedSensorDeviceClass.HEART_RATE,
+                native_unit_of_measurement="bpm",
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_MASS: SensorValue(
+                name="Mass",
+                device_key=KEY_MASS,
+                native_value=70.5,
+            ),
+            KEY_IMPEDANCE_LOW: SensorValue(
+                name="Impedance Low",
+                device_key=KEY_IMPEDANCE_LOW,
+                native_value=512.3,
+            ),
+            KEY_HEART_RATE: SensorValue(
+                name="Heart Rate",
+                device_key=KEY_HEART_RATE,
+                native_value=78,
+            ),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID",
+                device_key=KEY_PROFILE_ID,
+                native_value=1,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized",
+                device_key=KEY_STABILIZED,
+                native_value=False,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_Scale_4_Pro_MJTZC05YM_packet_2():
+    """Test Xiaomi parser for Xiaomi Body Composition Scale 4 Pro MJTZC05YM
+    (second packet with only high frequency impedance).
+    """
+    data_string = (
+        b'HY\x98\x8c\x0b\x98"o^\x11I\x9a\xf5\xd4\xdf\xfd\r\x00\x00\x00\xa7\xd5d\xc2'
+    )
+    advertisement = bytes_to_service_info(data_string, address="24:64:77:AA:BB:CC")
+    bindkey = "00112233445566778899aabbccddeeff"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Body Composition Scale 4 Pro BBCC (MJTZC05YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Body Composition Scale 4 Pro BBCC",
+                manufacturer="Xiaomi",
+                model="MJTZC05YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_IMPEDANCE_HIGH: SensorDescription(
+                device_key=KEY_IMPEDANCE_HIGH,
+                device_class=ExtendedSensorDeviceClass.IMPEDANCE_HIGH,
+                native_unit_of_measurement=Units.OHM,
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_IMPEDANCE_HIGH: SensorValue(
+                name="Impedance High",
+                device_key=KEY_IMPEDANCE_HIGH,
+                native_value=450.2,
+            ),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID",
+                device_key=KEY_PROFILE_ID,
+                native_value=1,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized",
+                device_key=KEY_STABILIZED,
+                native_value=True,
+            ),
+        },
+    )
+
+
 def test_Xiaomi_XMWS01XS_double_press():
     """Test Xiaomi parser for XMWS01XS Switch (double button)."""
     data_string = b"XYhYQ\x11n _\xb9\x08\xd9\x1b\xd5\x85\x02\x00\x00\x07\xcc\xa8I"

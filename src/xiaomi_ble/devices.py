@@ -406,6 +406,10 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         model="MHO-H413",
         manufacturer="ZenMeasure",
     ),
+    0x8C98: DeviceEntry(
+        name="Body Composition Scale 4 Pro",
+        model="MJTZC05YM",
+    ),
 }
 
 
@@ -426,6 +430,7 @@ SLEEPY_DEVICE_MODELS = {
     "MJTZC01YM",
     "MJTZC02YM",
     "MJTZC03YM",
+    "MJTZC05YM",
     "HS1BB(MI)",
     "XMPIRO2SXS",
     "XMPIRO2GSXS",
@@ -440,4 +445,5 @@ SCALE_MODELS_WITH_STABILIZED = {
     "MJTZC01YM",  # Smart Scale S400
     "MJTZC02YM",  # Smart Scale S200
     "MJTZC03YM",  # Smart Scale S400
+    "MJTZC05YM",  # Body Composition Scale 4 Pro
 }
