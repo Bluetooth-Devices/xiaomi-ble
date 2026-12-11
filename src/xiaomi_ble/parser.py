@@ -48,6 +48,34 @@ from .locks import BLE_LOCK_ACTION, BLE_LOCK_ERROR, BLE_LOCK_METHOD
 
 _LOGGER = logging.getLogger(__name__)
 
+# Maximum age in seconds for 8-bit unencrypted packet_id duplicate/order filtering.
+# Matches habluetooth's EVENT_DRIVEN_REPEAT_SECONDS (10s) to cover cross-proxy
+# delivery delays while avoiding lockouts after wraparound or reboots.
+PACKET_ID_WINDOW_SECONDS = 10.0
+PACKET_ID_FORWARD_WINDOW = 64
+
+# Thresholds for 32-bit encrypted MiBeacon frame counter tracking.
+ENCRYPTION_COUNTER_MODULO = 1 << 32
+ENCRYPTION_COUNTER_HALF_MODULO = 1 << 31
+ENCRYPTION_COUNTER_RESET_MAX = 64
+ENCRYPTION_COUNTER_RESET_MIN_DROP = 64
+ENCRYPTION_COUNTER_RESET_MIN_SECONDS = 60.0
+ENCRYPTION_COUNTER_RANDOM_RESYNC_MIN_DROP = 256
+ENCRYPTION_COUNTER_RESYNC_MAX_STEP = 64
+
+
+def _has_valid_payload_framing(payload: bytes) -> bool:
+    """Return True if payload contains at least one intact TLV object."""
+    payload_start = 0
+    payload_length = len(payload)
+    while payload_length >= payload_start + 3:
+        obj_length = payload[payload_start + 2]
+        next_start = payload_start + 3 + obj_length
+        if payload_length < next_start:
+            return False
+        payload_start = next_start
+    return payload_start > 0 and payload_start == payload_length
+
 
 def to_mac(addr: bytes) -> str:
     """Return formatted MAC address"""
@@ -2159,6 +2187,12 @@ class XiaomiBluetoothDeviceData(BluetoothData):
 
     def __init__(self, bindkey: bytes | None = None) -> None:
         super().__init__()
+        self._last_encryption_counter: int | None = None
+        self._last_encryption_time: float | None = None
+        self._pending_resync_counter: int | None = None
+        self._last_packet_id: int | None = None
+        self._last_packet_time: float | None = None
+        self._in_supported = False
         self.set_bindkey(bindkey)
 
         # Data that we know how to parse but don't yet map to the SensorData model.
@@ -2204,11 +2238,127 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         else:
             self.cipher = None
         self.bindkey = bindkey
+        self.reset_encryption_counter()
+
+    def reset_encryption_counter(self) -> None:
+        """Reset the tracked MiBeacon encryption counter.
+
+        Use this when the device's counter is known to have restarted from an
+        arbitrary value (for example after a battery replacement).
+        """
+        self._last_encryption_counter = None
+        self._last_encryption_time = None
+        self._pending_resync_counter = None
 
     def supported(self, data: BluetoothServiceInfo) -> bool:
-        if not super().supported(data):
+        self._in_supported = True
+        try:
+            return super().supported(data)
+        finally:
+            self._in_supported = False
+
+    def _check_encrypted_counter(self, counter: int, adv_time: float | None) -> str:
+        """Classify a 32-bit encrypted MiBeacon frame counter."""
+        last_counter = self._last_encryption_counter
+        if last_counter is None:
+            return "accept"
+
+        diff = (counter - last_counter) & (ENCRYPTION_COUNTER_MODULO - 1)
+        if diff == 0:
+            _LOGGER.debug(
+                "%s: Duplicate encrypted MiBeacon packet (counter %i); "
+                "skipping advertisement",
+                self.title,
+                counter,
+            )
+            return "skip"
+
+        if diff < ENCRYPTION_COUNTER_HALF_MODULO:
+            return "accept"
+
+        behind = (last_counter - counter) & (ENCRYPTION_COUNTER_MODULO - 1)
+        last_time = self._last_encryption_time
+        long_gap = (
+            adv_time is not None
+            and last_time is not None
+            and adv_time - last_time > ENCRYPTION_COUNTER_RESET_MIN_SECONDS
+        )
+        if counter < ENCRYPTION_COUNTER_RESET_MAX and (
+            behind >= ENCRYPTION_COUNTER_RESET_MIN_DROP or long_gap
+        ):
+            _LOGGER.debug(
+                "%s: Encrypted MiBeacon counter %i indicates a device reset "
+                "(previous %i); verifying before accepting",
+                self.title,
+                counter,
+                last_counter,
+            )
+            return "accept"
+
+        if behind >= ENCRYPTION_COUNTER_RANDOM_RESYNC_MIN_DROP:
+            pending = self._pending_resync_counter
+            if pending is not None:
+                pending_step = (counter - pending) & (ENCRYPTION_COUNTER_MODULO - 1)
+                if pending_step == 0:
+                    _LOGGER.debug(
+                        "%s: Duplicate candidate MiBeacon resync packet (counter %i); "
+                        "skipping advertisement",
+                        self.title,
+                        counter,
+                    )
+                    return "skip"
+                if pending_step <= ENCRYPTION_COUNTER_RESYNC_MAX_STEP:
+                    _LOGGER.debug(
+                        "%s: Confirmed MiBeacon encryption counter resync at %i "
+                        "(previous %i)",
+                        self.title,
+                        counter,
+                        last_counter,
+                    )
+                    return "accept"
+            return "resync_candidate"
+
+        _LOGGER.debug(
+            "%s: Out-of-order encrypted MiBeacon packet (counter %i, previous %i); "
+            "skipping advertisement",
+            self.title,
+            counter,
+            last_counter,
+        )
+        return "skip"
+
+    def _is_duplicate_or_older_packet_id(
+        self, packet_id: int, adv_time: float | None
+    ) -> bool:
+        """Return True if an unencrypted 8-bit packet_id is duplicate or older."""
+        last_packet_id = self._last_packet_id
+        if last_packet_id is None:
             return False
-        return True
+
+        last_time = self._last_packet_time
+        if adv_time is not None and last_time is not None:
+            if adv_time - last_time > PACKET_ID_WINDOW_SECONDS:
+                return False
+            forward = (packet_id - last_packet_id) & 0xFF
+            if 0 < forward < PACKET_ID_FORWARD_WINDOW:
+                return False
+            _LOGGER.debug(
+                "%s: Duplicate or out-of-order MiBeacon packet_id %i "
+                "(previous %i); skipping advertisement",
+                self.title,
+                packet_id,
+                last_packet_id,
+            )
+            return True
+
+        if packet_id == last_packet_id:
+            _LOGGER.debug(
+                "%s: Duplicate MiBeacon packet_id %i; skipping advertisement",
+                self.title,
+                packet_id,
+            )
+            return True
+        return False
 
     def _start_update(self, service_info: BluetoothServiceInfo) -> None:
         """Update from BLE advertisement data."""
@@ -2404,6 +2554,9 @@ class XiaomiBluetoothDeviceData(BluetoothData):
             return False
 
         self.pending = False
+        adv_time: float | None = getattr(service_info, "time", None)
+        encrypted_counter: int | None = None
+        counter_decision = "accept"
 
         # check for encryption
         if frctrl_is_encrypted != 0:
@@ -2411,10 +2564,54 @@ class XiaomiBluetoothDeviceData(BluetoothData):
             firmware = "Xiaomi (MiBeacon V" + str(frctrl_version) + " encrypted)"
             if frctrl_version <= 3:
                 self.encryption_scheme = EncryptionScheme.MIBEACON_LEGACY
-                payload = self._decrypt_mibeacon_legacy(data, i, xiaomi_mac)
+                if msg_length >= i + 7:
+                    encrypted_counter = packet_id | (
+                        int.from_bytes(data[-4:-1], "little") << 8
+                    )
             else:
                 self.encryption_scheme = EncryptionScheme.MIBEACON_4_5
+                if msg_length >= i + 9:
+                    encrypted_counter = packet_id | (
+                        int.from_bytes(data[-7:-4], "little") << 8
+                    )
+
+            if (
+                not self._in_supported
+                and encrypted_counter is not None
+                and self.bindkey_verified
+            ):
+                counter_decision = self._check_encrypted_counter(
+                    encrypted_counter, adv_time
+                )
+                if counter_decision == "skip":
+                    return False
+
+            if frctrl_version <= 3:
+                payload = self._decrypt_mibeacon_legacy(data, i, xiaomi_mac)
+            else:
                 payload = self._decrypt_mibeacon_v4_v5(data, i, xiaomi_mac)
+
+            if counter_decision == "resync_candidate":
+                if payload is None:
+                    return True
+                if (
+                    self.encryption_scheme == EncryptionScheme.MIBEACON_4_5
+                    or _has_valid_payload_framing(payload)
+                ):
+                    self._pending_resync_counter = encrypted_counter
+                    _LOGGER.debug(
+                        "%s: Recorded candidate MiBeacon encryption counter resync %i "
+                        "(previous %i); waiting for next consecutive packet",
+                        self.title,
+                        encrypted_counter,
+                        self._last_encryption_counter,
+                    )
+                    return False
+                if self.decryption_failed is True:
+                    self.bindkey_verified = False
+                else:
+                    self.decryption_failed = True
+                return True
         else:  # No encryption
             # check minimum advertisement length with data
             firmware = "Xiaomi (MiBeacon V" + str(frctrl_version) + ")"
@@ -2425,6 +2622,10 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                     data.hex(),
                 )
                 return False
+            if not self._in_supported and self._is_duplicate_or_older_packet_id(
+                packet_id, adv_time
+            ):
+                return False
             payload = data[i:]
 
         self.set_device_sw_version(firmware)
@@ -2434,6 +2635,7 @@ class XiaomiBluetoothDeviceData(BluetoothData):
             # loop through parse_xiaomi payload
             payload_start = 0
             payload_length = len(payload)
+            malformed = False
             # assume that the data may have several values of different types
             while payload_length >= payload_start + 3:
                 obj_typecode = payload[payload_start] + (
@@ -2456,6 +2658,7 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                     _LOGGER.debug(
                         "Invalid payload data length, payload: %s", payload.hex()
                     )
+                    malformed = True
                     break
                 this_start = payload_start + 3
                 dobject = payload[this_start:next_start]
@@ -2490,6 +2693,18 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                             data.hex(),
                         )
                 payload_start = next_start
+
+            if not self._in_supported:
+                if encrypted_counter is not None:
+                    if self.encryption_scheme == EncryptionScheme.MIBEACON_4_5 or (
+                        not malformed and payload_start > 0
+                    ):
+                        self._last_encryption_counter = encrypted_counter
+                        self._last_encryption_time = adv_time
+                        self._pending_resync_counter = None
+                elif not malformed and payload_start > 0:
+                    self._last_packet_id = packet_id
+                    self._last_packet_time = adv_time
 
         return True
 
