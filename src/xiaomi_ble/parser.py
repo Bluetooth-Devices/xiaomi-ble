@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import datetime
 import logging
-import math
 import struct
 from typing import Any
 
@@ -1002,21 +1001,53 @@ def obj101b(
     return {}
 
 
+# MMC-T201 body temperature, as computed by the vendor app (MiaoMiaoCe "Meawow",
+# predictor MMC_Algorithm_xp with its default parameters). t1 is the skin-side
+# sensor, t2 the outer one; the difference estimates the heat lost to the outside.
+MMC_T201_A = 110.975
+MMC_T201_B = -4.86445
+MMC_T201_C = 0.07764
+MMC_T201_D = 0.454376
+MMC_T201_MAX_DELTA = 1.5
+# raw values from 0x7FF0 up are sensor error codes, not temperatures (the vendor
+# app ignores 0x7FF0 and 0x7FFF; 0x7FF2 is sent by the outer sensor off-body)
+MMC_T201_ERROR_FROM = 0x7FF0
+# The app only predicts above the vertex of the quadratic (about 31.33 °C)
+MMC_T201_PREDICT_FROM = -MMC_T201_B / (2 * MMC_T201_C)
+
+
+def mmc_t201_body_temperature(temp1: float, temp2: float) -> float:
+    """Body temperature from the MMC-T201 skin (temp1) and outer (temp2) sensors.
+
+    Same formula as the vendor app. The app additionally limits the rise to
+    0.3 °C per reading and the delta to 1.2 °C during the first five minutes;
+    those depend on earlier readings and are left out here.
+    """
+    if temp2 < 0.001 or temp1 < MMC_T201_PREDICT_FROM:
+        return temp1
+    delta = min(temp1 - temp2, MMC_T201_MAX_DELTA)
+    predicted = (
+        MMC_T201_A
+        + MMC_T201_B * temp1
+        + MMC_T201_C * temp1 * temp1
+        + MMC_T201_D * delta
+    )
+    return max(predicted, temp1)
+
+
 def obj2000(
     xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
 ) -> dict[str, Any]:
     """Body temperature"""
     if len(xobj) == 5:
         temp1, temp2, bat = TTB_STRUCT(xobj)
-        # Body temperature is calculated from the two measured temperatures.
-        # Formula is based on approximation based on values in the app in
-        # the range 36.5 - 37.8.
-        body_temp = (
-            3.71934 * pow(10, -11) * math.exp(0.69314 * temp1 / 100)
-            - (1.02801 * pow(10, -8) * math.exp(0.53871 * temp2 / 100))
-            + 36.413
-        )
-        device.update_predefined_sensor(SensorLibrary.TEMPERATURE__CELSIUS, body_temp)
+        if temp1 < MMC_T201_ERROR_FROM:
+            if temp2 >= MMC_T201_ERROR_FROM:
+                temp2 = 0  # no valid outer reading: skin temperature only
+            device.update_predefined_sensor(
+                SensorLibrary.TEMPERATURE__CELSIUS,
+                mmc_t201_body_temperature(temp1 / 100, temp2 / 100),
+            )
         device.update_predefined_sensor(SensorLibrary.BATTERY__PERCENTAGE, bat)
     return {}
 

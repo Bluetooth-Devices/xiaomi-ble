@@ -29,6 +29,7 @@ from xiaomi_ble.parser import (
     ExtendedBinarySensorDeviceClass,
     ExtendedSensorDeviceClass,
     XiaomiBluetoothDeviceData,
+    mmc_t201_body_temperature,
     obj4a08,
     obj4a68,
     obj487b,
@@ -2776,13 +2777,47 @@ def test_Xiaomi_MMC_T201_1():
             KEY_TEMPERATURE: SensorValue(
                 name="Temperature",
                 device_key=KEY_TEMPERATURE,
-                native_value=36.87199806168224,
+                native_value=36.431621704000015,
             ),
             KEY_SIGNAL_STRENGTH: SensorValue(
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
     )
+
+
+def test_mmc_t201_body_temperature_matches_app():
+    """Body temperature of MMC-T201 against values shown by the vendor app."""
+    # (skin, outer, shown in the app); the app reads a few seconds apart
+    for temp1, temp2, app in (
+        (37.35, 36.60, 37.93),
+        (37.40, 36.75, 37.91),
+        (37.46, 37.05, 37.87),
+        (37.47, 37.15, 37.86),
+    ):
+        assert mmc_t201_body_temperature(temp1, temp2) == pytest.approx(app, abs=0.04)
+    # below the prediction range and without an outer reading: skin temperature
+    assert mmc_t201_body_temperature(30.0, 29.0) == 30.0
+    assert mmc_t201_body_temperature(37.0, 0.0) == 37.0
+
+
+def test_Xiaomi_MMC_T201_1_error_codes():
+    """MMC-T201-1 error codes (raw >= 0x7FF0) are not reported as temperatures."""
+    # outer sensor error 0x7FF2 (sent off-body): skin temperature only
+    data_string = b'p"\xdb\x00o\xc1o\xdd\xf9\x81\x00\t\x00 \x05\xf8\x08\xf2\x7fB'
+    advertisement = bytes_to_service_info(data_string, address="00:81:F9:DD:6F:C1")
+    device = XiaomiBluetoothDeviceData()
+    values = device.update(advertisement).entity_values
+    assert values[KEY_TEMPERATURE].native_value == 22.96
+    assert values[KEY_BATTERY].native_value == 66
+
+    # skin sensor error: no temperature at all, battery still reported
+    data_string = b'p"\xdb\x00o\xc1o\xdd\xf9\x81\x00\t\x00 \x05\xf0\x7f\xf2\x7fB'
+    advertisement = bytes_to_service_info(data_string, address="00:81:F9:DD:6F:C1")
+    device = XiaomiBluetoothDeviceData()
+    values = device.update(advertisement).entity_values
+    assert KEY_TEMPERATURE not in values
+    assert values[KEY_BATTERY].native_value == 66
 
 
 def test_Xiaomi_MMC_W505():
