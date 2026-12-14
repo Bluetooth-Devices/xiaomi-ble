@@ -5730,6 +5730,50 @@ def test_Xiaomi_XMWS01XS_long_press():
     )
 
 
+@pytest.mark.parametrize("product_id", [0x5968, 0x6E57])
+@pytest.mark.parametrize(
+    ("object_id", "event_type"),
+    [(0x4A0C, "press"), (0x4A0D, "double_press"), (0x4A0E, "long_press")],
+)
+@pytest.mark.parametrize(("button", "side"), [(0, "left"), (1, "right")])
+def test_Xiaomi_XMWS01XS_product_variants(
+    product_id, object_id, event_type, button, side
+):
+    """Decode synthetic encrypted MiBeacon V5 gestures for both product IDs."""
+    address = "02:00:00:00:00:01"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes(range(16))
+    counter = (object_id - 0x4A0C) * 2 + button + 1
+    header = struct.pack("<HHB", 0x5958, product_id, counter) + mac[::-1]
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    objects = struct.pack("<HBB", object_id, 1, button)
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    advertisement = bytes_to_service_info(payload, address=address)
+
+    device = XiaomiBluetoothDeviceData(bindkey=bindkey)
+    assert device.supported(advertisement)
+    assert device.device_id == product_id
+    assert device.device_type == "XMWS01XS"
+    assert device.bindkey_verified
+    assert device.encryption_scheme == EncryptionScheme.MIBEACON_4_5
+
+    update = device.update(advertisement)
+    assert update.devices[None].model == "XMWS01XS"
+    assert update.devices[None].manufacturer == "Xiaomi"
+    assert update.devices[None].name == "Switch (double button) 0001"
+    event_key = DeviceKey(key=f"button_{side}", device_id=None)
+    assert update.events == {
+        event_key: Event(
+            device_key=event_key,
+            name=f"Button {side.title()}",
+            event_type=event_type,
+            event_properties=None,
+        ),
+    }
+
+
 def test_can_create():
     XiaomiBluetoothDeviceData()
 
