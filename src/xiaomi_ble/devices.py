@@ -273,6 +273,11 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Wireless Switch",
         model="PTX_YK1_QMIMB",
     ),
+    0x5149: DeviceEntry(
+        name="Wireless Switch",
+        model="lemesh.remote.ts00",
+        manufacturer="LeMesh",
+    ),
     0x78A3: DeviceEntry(
         name="Wireless Switch",
         model="AFWXKG220000",
@@ -438,6 +443,7 @@ SLEEPY_DEVICE_MODELS = {
     "M2457B1",
     "zhiee.flood.sj01",
     "MHO-H413",
+    "lemesh.remote.ts00",
 }
 
 
