@@ -2154,6 +2154,13 @@ def decode_temps_probes(packet_value: int) -> float:
     return float(packet_value / 100)
 
 
+# Product ids of devices that may send unencrypted MiBeacon frames with
+# version < 2 (old firmware), which are otherwise ignored.
+LEGACY_UNENCRYPTED_FRAME_DEVICE_IDS = {
+    0x0153,  # YLYK01YL
+}
+
+
 class XiaomiBluetoothDeviceData(BluetoothData):
     """Data for Xiaomi BLE sensors."""
 
@@ -2290,8 +2297,13 @@ class XiaomiBluetoothDeviceData(BluetoothData):
             )
             return False
 
-        # Check that version is 2 or higher
-        if frctrl_version < 2:
+        # Check that version is 2 or higher. Some old-firmware devices (e.g. the
+        # YLYK01YL remote) send unencrypted frames with version 0, which use the
+        # same layout as version 2/3 and can be parsed as such.
+        if frctrl_version < 2 and not (
+            frctrl_is_encrypted == 0
+            and data[2] + (data[3] << 8) in LEGACY_UNENCRYPTED_FRAME_DEVICE_IDS
+        ):
             _LOGGER.debug(
                 "Device is using old data format, which is not supported. Data: %s",
                 data.hex(),

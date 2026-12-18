@@ -3426,6 +3426,57 @@ def test_Xiaomi_YLYK01YL():
     )
 
 
+def test_Xiaomi_YLYK01YL_legacy_frame():
+    """Test Xiaomi parser for YLYK01YL with old firmware (MiBeacon V0 frame)."""
+    data_string = bytes.fromhex("5001530136381dce38c1a4011003040000")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:CE:1D:38")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.update(advertisement) == SensorUpdate(
+        title="Remote Control 1D38 (YLYK01YL)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Remote Control 1D38",
+                manufacturer="Xiaomi",
+                model="YLYK01YL",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V0)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        events={
+            DeviceKey(key="button_M", device_id=None): Event(
+                device_key=DeviceKey(key="button_M", device_id=None),
+                name="Button M",
+                event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_legacy_frame_unsupported_device():
+    """Test that MiBeacon V0 frames of other devices are still ignored."""
+    # LYWSDCGQ product id (0x01AA) with a version 0 frame control
+    data_string = bytes.fromhex("5001aa0136381dce38c1a4011003040000")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:CE:1D:38")
+
+    device = XiaomiBluetoothDeviceData()
+    assert not device.supported(advertisement)
+
+
 def test_Xiaomi_YLYK01YL_FANCL():
     """Test Xiaomi parser for YLYK01YL-FANCL (fan remote, product_id 0x068E)."""
     # MiBeacon V3 button object (obj0010), button_type=0 press -> "fan" command.
