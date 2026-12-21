@@ -406,6 +406,11 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         model="MHO-H413",
         manufacturer="ZenMeasure",
     ),
+    0x6C4F: DeviceEntry(
+        name="Temperature/Humidity Sensor",
+        model="ptkj.sensor_ht.t1",
+        manufacturer="ProTap",
+    ),
     0x8C98: DeviceEntry(
         name="Body Composition Scale 4 Pro",
         model="MJTZC05YM",
