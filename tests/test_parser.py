@@ -5077,6 +5077,79 @@ def test_Xiaomi_Scale_S200_MJTZC02YM():
     assert update.binary_entity_values[KEY_STABILIZED].native_value is False
 
 
+def test_Xiaomi_Scale_S200_MJTZC02YM_ms112():
+    """Test Xiaomi parser for Xiaomi Smart Scale S200 MJTZC02YM (ms112, 0x4D36)."""
+    data_string = bytes.fromhex("4859364d7c3c4c1c3d12a3618cd4bc739c310000c1e68875")
+    advertisement = bytes_to_service_info(data_string, address="D0:7B:6F:39:1F:BC")
+    bindkey = "20de8dcdeec1f7f748cd481e196cfb9f"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Smart Scale S200 1FBC (MJTZC02YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Smart Scale S200 1FBC",
+                manufacturer="Xiaomi",
+                model="MJTZC02YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_MASS: SensorDescription(
+                device_key=KEY_MASS,
+                device_class=DeviceClass.MASS,
+                native_unit_of_measurement=Units.MASS_KILOGRAMS,
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_MASS: SensorValue(
+                name="Mass",
+                device_key=KEY_MASS,
+                native_value=103.4,
+            ),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID",
+                device_key=KEY_PROFILE_ID,
+                native_value=1,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=True
+            ),
+        },
+    )
+
+    # Idle advertisement (no object) sent after the measurement resets stabilized
+    idle = bytes_to_service_info(
+        bytes.fromhex("105b364d7cbc1f396f7bd0"), address="D0:7B:6F:39:1F:BC"
+    )
+    update = device.update(idle)
+    assert update.binary_entity_values[KEY_STABILIZED].native_value is False
+
+
 def test_Xiaomi_Scale_S400_MJTZC01YM():
     """Test Xiaomi parser for Xiaomi Body Composition Scale S400 MJTZC01YM."""
     data_string = b'HY\xd5;\n\xbc\x07\x8f\xf24\x8c\x84A8\xe90"\x00\x00\x00\x9eS\x85\x99'
@@ -5728,6 +5801,50 @@ def test_Xiaomi_XMWS01XS_long_press():
             ),
         },
     )
+
+
+@pytest.mark.parametrize("product_id", [0x5968, 0x6E57])
+@pytest.mark.parametrize(
+    ("object_id", "event_type"),
+    [(0x4A0C, "press"), (0x4A0D, "double_press"), (0x4A0E, "long_press")],
+)
+@pytest.mark.parametrize(("button", "side"), [(0, "left"), (1, "right")])
+def test_Xiaomi_XMWS01XS_product_variants(
+    product_id, object_id, event_type, button, side
+):
+    """Decode synthetic encrypted MiBeacon V5 gestures for both product IDs."""
+    address = "02:00:00:00:00:01"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes(range(16))
+    counter = (object_id - 0x4A0C) * 2 + button + 1
+    header = struct.pack("<HHB", 0x5958, product_id, counter) + mac[::-1]
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    objects = struct.pack("<HBB", object_id, 1, button)
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    advertisement = bytes_to_service_info(payload, address=address)
+
+    device = XiaomiBluetoothDeviceData(bindkey=bindkey)
+    assert device.supported(advertisement)
+    assert device.device_id == product_id
+    assert device.device_type == "XMWS01XS"
+    assert device.bindkey_verified
+    assert device.encryption_scheme == EncryptionScheme.MIBEACON_4_5
+
+    update = device.update(advertisement)
+    assert update.devices[None].model == "XMWS01XS"
+    assert update.devices[None].manufacturer == "Xiaomi"
+    assert update.devices[None].name == "Switch (double button) 0001"
+    event_key = DeviceKey(key=f"button_{side}", device_id=None)
+    assert update.events == {
+        event_key: Event(
+            device_key=event_key,
+            name=f"Button {side.title()}",
+            event_type=event_type,
+            event_properties=None,
+        ),
+    }
 
 
 def test_can_create():

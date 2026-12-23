@@ -346,6 +346,10 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Smart Scale S200",
         model="MJTZC02YM",
     ),
+    0x4D36: DeviceEntry(
+        name="Smart Scale S200",
+        model="MJTZC02YM",
+    ),
     0x4DCB: DeviceEntry(
         name="Smart Scale S200",
         model="MJTZC02YM",
@@ -410,6 +414,9 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Temperature/Humidity Sensor",
         model="ptkj.sensor_ht.t1",
         manufacturer="ProTap",
+    0x6E57: DeviceEntry(
+        name="Switch (double button)",
+        model="XMWS01XS",
     ),
     0x8C98: DeviceEntry(
         name="Body Composition Scale 4 Pro",
