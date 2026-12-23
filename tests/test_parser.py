@@ -5079,9 +5079,7 @@ def test_Xiaomi_Scale_S200_MJTZC02YM():
 
 def test_Xiaomi_Scale_S200_MJTZC02YM_ms112():
     """Test Xiaomi parser for Xiaomi Smart Scale S200 MJTZC02YM (ms112, 0x4D36)."""
-    data_string = bytes.fromhex(
-        "4859364d7c3c4c1c3d12a3618cd4bc739c310000c1e68875"
-    )
+    data_string = bytes.fromhex("4859364d7c3c4c1c3d12a3618cd4bc739c310000c1e68875")
     advertisement = bytes_to_service_info(data_string, address="D0:7B:6F:39:1F:BC")
     bindkey = "20de8dcdeec1f7f748cd481e196cfb9f"
 
