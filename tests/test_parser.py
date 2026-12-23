@@ -7504,6 +7504,54 @@ def test_qjiang_sensor_ht_002_humidity():
     assert update.entity_values[KEY_HUMIDITY].native_value == 15
 
 
+def protap_t1_encrypted_service_info(
+    objects: bytes,
+    *,
+    counter: int,
+) -> BluetoothServiceInfo:
+    """Build a synthetic encrypted ProTap T1 MiBeacon v5 advertisement."""
+    address = "12:34:56:78:9A:BD"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes.fromhex(SAFE_BOX_BINDKEY)
+    frame_control = 0x5948  # MiBeacon v5, encrypted, MAC not included in the frame
+    header = (
+        frame_control.to_bytes(2, "little")
+        + (0x6C4F).to_bytes(2, "little")
+        + bytes([counter])
+    )
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    return bytes_to_service_info(payload, address=address)
+
+
+def test_protap_t1_temperature():
+    """Test the ProTap T1 (0x6C4F) temperature object."""
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    # obj4801: float32 temperature in degrees Celsius
+    advertisement = protap_t1_encrypted_service_info(
+        bytes.fromhex("014804") + struct.pack("<f", 27.4), counter=0x20
+    )
+    update = device.update(advertisement)
+    assert update.title == "Temperature/Humidity Sensor 9ABD (ptkj.sensor_ht.t1)"
+    assert update.devices[None].manufacturer == "ProTap"
+    assert update.entity_values[KEY_TEMPERATURE].native_value == 27.4
+
+
+def test_protap_t1_humidity():
+    """Test the ProTap T1 (0x6C4F) humidity object."""
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    # obj4802: uint8 relative humidity in percent
+    advertisement = protap_t1_encrypted_service_info(
+        bytes.fromhex("02480137"), counter=0x21
+    )
+    update = device.update(advertisement)
+    assert update.title == "Temperature/Humidity Sensor 9ABD (ptkj.sensor_ht.t1)"
+    assert update.devices[None].manufacturer == "ProTap"
+    assert update.entity_values[KEY_HUMIDITY].native_value == 55
+
+
 MHO_H413_DEVICE = SensorDeviceInfo(
     name="CO2 Monitor Lite 3456",
     manufacturer="ZenMeasure",
