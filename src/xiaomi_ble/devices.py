@@ -406,6 +406,10 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         model="MHO-H413",
         manufacturer="ZenMeasure",
     ),
+    0x6E57: DeviceEntry(
+        name="Switch (double button)",
+        model="XMWS01XS",
+    ),
     0x8C98: DeviceEntry(
         name="Body Composition Scale 4 Pro",
         model="MJTZC05YM",
