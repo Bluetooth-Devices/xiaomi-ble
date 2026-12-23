@@ -346,6 +346,10 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Smart Scale S200",
         model="MJTZC02YM",
     ),
+    0x4D36: DeviceEntry(
+        name="Smart Scale S200",
+        model="MJTZC02YM",
+    ),
     0x4DCB: DeviceEntry(
         name="Smart Scale S200",
         model="MJTZC02YM",

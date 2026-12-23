@@ -5077,6 +5077,79 @@ def test_Xiaomi_Scale_S200_MJTZC02YM():
     assert update.binary_entity_values[KEY_STABILIZED].native_value is False
 
 
+def test_Xiaomi_Scale_S200_MJTZC02YM_ms112():
+    """Test Xiaomi parser for Xiaomi Smart Scale S200 MJTZC02YM (ms112, 0x4D36)."""
+    data_string = bytes.fromhex("4859364d7c3c4c1c3d12a3618cd4bc739c310000c1e68875")
+    advertisement = bytes_to_service_info(data_string, address="D0:7B:6F:39:1F:BC")
+    bindkey = "20de8dcdeec1f7f748cd481e196cfb9f"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Smart Scale S200 1FBC (MJTZC02YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Smart Scale S200 1FBC",
+                manufacturer="Xiaomi",
+                model="MJTZC02YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_MASS: SensorDescription(
+                device_key=KEY_MASS,
+                device_class=DeviceClass.MASS,
+                native_unit_of_measurement=Units.MASS_KILOGRAMS,
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_MASS: SensorValue(
+                name="Mass",
+                device_key=KEY_MASS,
+                native_value=103.4,
+            ),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID",
+                device_key=KEY_PROFILE_ID,
+                native_value=1,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=True
+            ),
+        },
+    )
+
+    # Idle advertisement (no object) sent after the measurement resets stabilized
+    idle = bytes_to_service_info(
+        bytes.fromhex("105b364d7cbc1f396f7bd0"), address="D0:7B:6F:39:1F:BC"
+    )
+    update = device.update(idle)
+    assert update.binary_entity_values[KEY_STABILIZED].native_value is False
+
+
 def test_Xiaomi_Scale_S400_MJTZC01YM():
     """Test Xiaomi parser for Xiaomi Body Composition Scale S400 MJTZC01YM."""
     data_string = b'HY\xd5;\n\xbc\x07\x8f\xf24\x8c\x84A8\xe90"\x00\x00\x00\x9eS\x85\x99'
