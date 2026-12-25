@@ -429,6 +429,7 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
 SLEEPY_DEVICE_MODELS = {
     "CGH1",
     "ES3",
+    "KS2BB",
     "MC-COMM",
     "ES5BB",
     "PS1BB",

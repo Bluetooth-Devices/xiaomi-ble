@@ -6432,6 +6432,7 @@ def test_Xiaomi_KS2_temperature():
         binary_entity_values={},
         events={},
     )
+    assert device.sleepy_device
 
 
 def test_Xiaomi_KS2_humidity():
