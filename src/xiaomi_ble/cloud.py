@@ -61,7 +61,7 @@ class XiaomiCloudInvalidAuthenticationException(XiaomiCloudException):
 
 
 class XiaomiCloudInvalidUsernameException(XiaomiCloudInvalidAuthenticationException):
-    """Raised when an invalid username is provided."""
+    """Retained for backward compatibility. No longer raised by this package."""
 
 
 class XiaomiCloudInvalidPasswordException(XiaomiCloudInvalidAuthenticationException):
@@ -168,10 +168,7 @@ class XiaomiCloudConnector:
     async def _read_login_response(
         self, response: aiohttp.ClientResponse
     ) -> dict[str, Any]:
-        if response.status == 429:
-            raise XiaomiCloudException("Xiaomi login rate limit exceeded.")
-        if response.status != 200:
-            raise XiaomiCloudException(f"Xiaomi login returned HTTP {response.status}.")
+        self._raise_for_login_status(response.status)
 
         try:
             json_resp = self.to_json(await response.text())
@@ -181,7 +178,14 @@ class XiaomiCloudConnector:
             raise XiaomiCloudException("Invalid Xiaomi login response.")
         return json_resp
 
-    async def _login_step_3(self) -> bool:
+    @staticmethod
+    def _raise_for_login_status(status: int) -> None:
+        if status == 429:
+            raise XiaomiCloudException("Xiaomi login rate limit exceeded.")
+        if status != 200:
+            raise XiaomiCloudException(f"Xiaomi login returned HTTP {status}.")
+
+    async def _login_step_3(self) -> None:
         headers = {
             "User-Agent": self._agent,
             "Content-Type": "application/x-www-form-urlencoded",
@@ -189,13 +193,11 @@ class XiaomiCloudConnector:
         response = await self._session.get(
             self._location, headers=headers, cookies=self._cookies
         )
-        if response.status != 200:
-            return False
+        self._raise_for_login_status(response.status)
         token = response.cookies.get("serviceToken")
         if token is None:
-            return False
+            raise XiaomiCloudException("Unable to get service token.")
         self._serviceToken = token.value
-        return True
 
     async def login(self) -> bool:
         self._cookies = {
@@ -203,12 +205,8 @@ class XiaomiCloudConnector:
             "deviceId": self._device_id,
         }
         await self._login_step_1()
-
         await self._login_step_2()
-
-        if not await self._login_step_3():
-            raise XiaomiCloudException("Unable to get service token.")
-
+        await self._login_step_3()
         return True
 
     async def get_homes(self, country: str) -> dict[str, Any] | None:
