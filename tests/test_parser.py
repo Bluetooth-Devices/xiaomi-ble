@@ -1,10 +1,11 @@
 """The tests for the Xiaomi ble parser."""
 
+import asyncio
 import logging
 import struct
 from collections.abc import Callable
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
@@ -7785,3 +7786,62 @@ def test_Xiaomi_MHO_H413_unencrypted_beacon() -> None:
     device = XiaomiBluetoothDeviceData()
     assert device.supported(advertisement)
     assert device.device_type == "MHO-H413"
+
+
+def test_async_poll_missing_battery_characteristic_recovers():
+    """Missing battery GATT char should rediscover once instead of raising."""
+    device = XiaomiBluetoothDeviceData()
+    device.update(
+        bytes_to_service_info(
+            b"q \x98\x00\x12\xf3Ok\x8d|\xc4\r\x04\x10\x02\xc4\x00",
+            address="C4:7C:8D:6B:4F:F3",
+        )
+    )
+    assert device.device_id == 0x0098
+
+    mock_char = object()
+    payload = bytes([85]) + b"1.2.3"
+    services = MagicMock()
+    services.get_characteristic.side_effect = [None, mock_char]
+    client = AsyncMock()
+    client.services = services
+    client.read_gatt_char = AsyncMock(return_value=payload)
+    client.disconnect = AsyncMock()
+
+    with patch(
+        "xiaomi_ble.parser.establish_connection",
+        AsyncMock(side_effect=[client, client]),
+    ) as connect:
+        result = asyncio.run(device.async_poll(MagicMock(address="C4:7C:8D:6B:4F:F3")))
+
+    assert connect.await_count == 2
+    assert connect.await_args_list[1].kwargs.get("use_services_cache") is False
+    client.read_gatt_char.assert_awaited_once_with(mock_char)
+    assert result.entity_values[KEY_BATTERY].native_value == 85
+
+
+def test_async_poll_missing_battery_characteristic_skips():
+    """If rediscovery still has no battery char, skip without raising."""
+    device = XiaomiBluetoothDeviceData()
+    device.update(
+        bytes_to_service_info(
+            b"q \x98\x00\x12\xf3Ok\x8d|\xc4\r\x04\x10\x02\xc4\x00",
+            address="C4:7C:8D:6B:4F:F3",
+        )
+    )
+
+    services = MagicMock()
+    services.get_characteristic.return_value = None
+    client = AsyncMock()
+    client.services = services
+    client.read_gatt_char = AsyncMock()
+    client.disconnect = AsyncMock()
+
+    with patch(
+        "xiaomi_ble.parser.establish_connection",
+        AsyncMock(side_effect=[client, client]),
+    ):
+        result = asyncio.run(device.async_poll(MagicMock(address="C4:7C:8D:6B:4F:F3")))
+
+    client.read_gatt_char.assert_not_awaited()
+    assert KEY_BATTERY not in result.entity_values
