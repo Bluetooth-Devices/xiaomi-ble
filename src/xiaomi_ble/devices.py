@@ -9,6 +9,11 @@ class DeviceEntry:
 
 
 DEVICE_TYPES: dict[int, DeviceEntry] = {
+    0x613D: DeviceEntry(
+        name="Temperature/Humidity Sensor",
+        model="qjiang.sensor_ht.002",
+        manufacturer="RSH",
+    ),
     0x0C3C: DeviceEntry(
         name="Alarm Clock",
         model="CGC1",
@@ -32,6 +37,10 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
     0x03D6: DeviceEntry(
         name="Door/Window Sensor",
         model="CGH1",
+    ),
+    0x78D1: DeviceEntry(
+        name="Door/Window Sensor",
+        model="MC-COMM",
     ),
     0x0A83: DeviceEntry(
         name="Motion/Light Sensor",
@@ -119,13 +128,30 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Temperature/Humidity Sensor",
         model="MJWSD05MMC",
     ),
+    0x4C47: DeviceEntry(
+        name="Temperature/Humidity Sensor",
+        model="MJWSD05MMC",
+    ),
     0x55B5: DeviceEntry(
+        name="Temperature/Humidity Sensor",
+        model="MJWSD06MMC",
+    ),
+    0x5BEA: DeviceEntry(
         name="Temperature/Humidity Sensor",
         model="MJWSD06MMC",
     ),
     0x5DB1: DeviceEntry(
         name="Temperature/Humidity Sensor",
         model="MBS17",
+    ),
+    0x7712: DeviceEntry(
+        name="Water Leak Sensor",
+        model="zhiee.flood.sj01",
+    ),
+    0x78DB: DeviceEntry(
+        name="Temperature/Humidity Sensor",
+        model="ESM787",
+        manufacturer="Yanmi",
     ),
     0x098B: DeviceEntry(
         name="Door/Window Sensor",
@@ -191,6 +217,10 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Flood Detector",
         model="SJWS01LM",
     ),
+    0x6375: DeviceEntry(
+        name="Water Leak Sensor 2",
+        model="SJWS02LM",
+    ),
     0x045C: DeviceEntry(
         name="Smart Kettle",
         model="V-SK152",
@@ -219,6 +249,14 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Door Lock",
         model="XMZNMST02YD",
     ),
+    0x09B0: DeviceEntry(
+        name="Safe Box",
+        model="loock.safe.v1",
+    ),
+    0x0599: DeviceEntry(
+        name="Door Lock",
+        model="MJZNMS03LM",
+    ),
     0x0784: DeviceEntry(
         name="Door Lock",
         model="XMZNMS04LM",
@@ -234,6 +272,16 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
     0x38BB: DeviceEntry(
         name="Wireless Switch",
         model="PTX_YK1_QMIMB",
+    ),
+    0x5149: DeviceEntry(
+        name="Wireless Switch",
+        model="lemesh.remote.ts00",
+        manufacturer="LeMesh",
+    ),
+    0x78A3: DeviceEntry(
+        name="Wireless Switch",
+        model="AFWXKG220000",
+        manufacturer="LineHope",
     ),
     0x0153: DeviceEntry(
         name="Remote Control",
@@ -291,11 +339,19 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Body Composition Scale",
         model="MJTZC01YM",
     ),
+    0x45C9: DeviceEntry(
+        name="Smart Scale S200",
+        model="MJTZC02YM",
+    ),
     0x48CF: DeviceEntry(
         name="Body Composition Scale",
         model="MJTZC01YM",
     ),
     0x4C04: DeviceEntry(
+        name="Smart Scale S200",
+        model="MJTZC02YM",
+    ),
+    0x4D36: DeviceEntry(
         name="Smart Scale S200",
         model="MJTZC02YM",
     ),
@@ -306,6 +362,14 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
     0x4B05: DeviceEntry(
         name="Body Composition Scale",
         model="MJTZC03YM",
+    ),
+    0x78BD: DeviceEntry(
+        name="Body Composition Scale",
+        model="MJTZC03YM",
+    ),
+    0x4FC2: DeviceEntry(
+        name="Body Composition Scale",
+        model="MJTZC01YM",
     ),
     0x4F59: DeviceEntry(
         name="Temperature/Humidity Sensor",
@@ -346,24 +410,60 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         model="ES5BB",
         manufacturer="Linptech",
     ),
+    0x6BDF: DeviceEntry(
+        name="CO2 Monitor Lite",
+        model="MHO-H413",
+        manufacturer="ZenMeasure",
+    ),
+    0x6C4F: DeviceEntry(
+        name="Temperature/Humidity Sensor",
+        model="ptkj.sensor_ht.t1",
+        manufacturer="ProTap",
+    ),
+    0x6E57: DeviceEntry(
+        name="Switch (double button)",
+        model="XMWS01XS",
+    ),
+    0x8C98: DeviceEntry(
+        name="Body Composition Scale 4 Pro",
+        model="MJTZC05YM",
+    ),
 }
 
 
 SLEEPY_DEVICE_MODELS = {
     "CGH1",
     "ES3",
+    "KS2BB",
+    "MC-COMM",
     "ES5BB",
     "PS1BB",
     "JTYJGD03MI",
     "MCCGQ02HL",
+    "MS1BB(MI)",
     "RTCGQ02LM",
     "MMC-W505",
     "RS1BB(MI)",
+    "SJWS02LM",
     "XMOSB01XS",
     "MJTZC01YM",
+    "MJTZC02YM",
     "MJTZC03YM",
+    "MJTZC05YM",
     "HS1BB(MI)",
     "XMPIRO2SXS",
+    "XMPIRO2GSXS",
     "M2456B1",
     "M2457B1",
+    "zhiee.flood.sj01",
+    "MHO-H413",
+    "lemesh.remote.ts00",
+}
+
+
+SCALE_MODELS_WITH_STABILIZED = {
+    "MJTZC01YM",  # Smart Scale S400
+    "MJTZC02YM",  # Smart Scale S200
+    "MJTZC03YM",  # Smart Scale S400
+    "MJTZC05YM",  # Body Composition Scale 4 Pro
 }

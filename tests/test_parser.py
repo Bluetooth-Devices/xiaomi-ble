@@ -1,9 +1,13 @@
 """The tests for the Xiaomi ble parser."""
 
 import logging
-from unittest.mock import patch
+import struct
+from collections.abc import Callable
+from typing import Any
+from unittest.mock import Mock, patch
 
 import pytest
+from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 from home_assistant_bluetooth import BluetoothServiceInfo
 from sensor_state_data import (
     BinarySensorDescription,
@@ -25,6 +29,11 @@ from xiaomi_ble.parser import (
     ExtendedBinarySensorDeviceClass,
     ExtendedSensorDeviceClass,
     XiaomiBluetoothDeviceData,
+    mmc_t201_body_temperature,
+    obj4a08,
+    obj4a68,
+    obj487b,
+    obj4806,
 )
 
 KEY_BATTERY = DeviceKey(key="battery", device_id=None)
@@ -45,11 +54,15 @@ KEY_BINARY_DEVICE_FORCIBLY_REMOVED = DeviceKey(
 KEY_BINARY_PRY_THE_DOOR = DeviceKey(key="pry_the_door", device_id=None)
 KEY_BINARY_TOOTHBRUSH = DeviceKey(key="toothbrush", device_id=None)
 KEY_CONDUCTIVITY = DeviceKey(key="conductivity", device_id=None)
+KEY_CONSUMABLE = DeviceKey(key=ExtendedSensorDeviceClass.CONSUMABLE, device_id=None)
 KEY_COUNTER = DeviceKey(key="counter", device_id=None)
 KEY_EVENT_BUTTON = DeviceKey(key="button", device_id=None)
+KEY_EVENT_BUTTON_LEFT = DeviceKey(key="button_left", device_id=None)
 KEY_EVENT_CUBE = DeviceKey(key="cube", device_id=None)
 KEY_EVENT_DIMMER = DeviceKey(key="dimmer", device_id=None)
 KEY_EVENT_FINGERPRINT = DeviceKey(key="fingerprint", device_id=None)
+KEY_FORMALDEHYDE = DeviceKey(key="formaldehyde", device_id=None)
+UNIT_FORMALDEHYDE = Units.CONCENTRATION_MILLIGRAMS_PER_CUBIC_METER
 KEY_EVENT_MOTION = DeviceKey(key="motion", device_id=None)
 KEY_HUMIDITY = DeviceKey(key="humidity", device_id=None)
 KEY_ILLUMINANCE = DeviceKey(key="illuminance", device_id=None)
@@ -59,14 +72,18 @@ KEY_LOCK_METHOD = DeviceKey(key="lock_method", device_id=None)
 KEY_MASS_NON_STABILIZED = DeviceKey(key="mass_non_stabilized", device_id=None)
 KEY_MASS = DeviceKey(key="mass", device_id=None)
 KEY_MOISTURE = DeviceKey(key="moisture", device_id=None)
+KEY_BOTTOM_SUBMERSION = DeviceKey(key="bottom_submersion", device_id=None)
+KEY_TOP_SPLASH = DeviceKey(key="top_splash", device_id=None)
 KEY_POWER = DeviceKey(key="power", device_id=None)
 KEY_SCORE = DeviceKey(key="score", device_id=None)
 KEY_SIGNAL_STRENGTH = DeviceKey(key="signal_strength", device_id=None)
 KEY_SMOKE = DeviceKey(key="smoke", device_id=None)
 KEY_TEMPERATURE = DeviceKey(key="temperature", device_id=None)
 KEY_IMPEDANCE_LOW = DeviceKey(key="impedance_low", device_id=None)
+KEY_IMPEDANCE_HIGH = DeviceKey(key="impedance_high", device_id=None)
 KEY_HEART_RATE = DeviceKey(key="heart_rate", device_id=None)
 KEY_PROFILE_ID = DeviceKey(key="profile_id", device_id=None)
+KEY_STABILIZED = DeviceKey(key="stabilized", device_id=None)
 KEY_TIMESTAMP = DeviceKey(key="timestamp", device_id=None)
 KEY_VOLTAGE = DeviceKey(key="voltage", device_id=None)
 KEY_CHARGING_STATE = DeviceKey(key="charging_state", device_id=None)
@@ -106,6 +123,109 @@ def bytes_to_service_info(
         service_uuids=["0000fe95-0000-1000-8000-00805f9b34fb"],
         source="",
     )
+
+
+SAFE_BOX_BINDKEY = "00112233445566778899aabbccddeeff"
+
+
+def sjws02lm_encrypted_service_info(
+    objects: bytes,
+    *,
+    counter: int,
+    product_id: int = 0x6375,
+) -> BluetoothServiceInfo:
+    """Build a synthetic encrypted SJWS02LM MiBeacon v5 advertisement."""
+    address = "12:34:56:78:9A:BC"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+    frame_control = 0x5958
+    product_id = product_id
+    header = (
+        frame_control.to_bytes(2, "little")
+        + product_id.to_bytes(2, "little")
+        + bytes([counter])
+        + mac[::-1]
+    )
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    return bytes_to_service_info(payload, address=address)
+
+
+def fwkge2_encrypted_service_info(
+    objects: bytes,
+    *,
+    counter: int,
+) -> BluetoothServiceInfo:
+    """Build a synthetic encrypted AFWXKG220000 MiBeacon v5 advertisement."""
+    address = "12:34:56:78:9A:BC"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+    frame_control = 0x5958
+    product_id = 0x78A3
+    header = (
+        frame_control.to_bytes(2, "little")
+        + product_id.to_bytes(2, "little")
+        + bytes([counter])
+        + mac[::-1]
+    )
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    return bytes_to_service_info(payload, address=address)
+
+
+def lemesh_remote_ts00_encrypted_service_info(
+    objects: bytes,
+    *,
+    counter: int,
+) -> BluetoothServiceInfo:
+    """Build a synthetic encrypted lemesh.remote.ts00 MiBeacon v5 advertisement."""
+    address = "12:34:56:78:9A:BD"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+    frame_control = 0x5958
+    product_id = 0x5149
+    header = (
+        frame_control.to_bytes(2, "little")
+        + product_id.to_bytes(2, "little")
+        + bytes([counter])
+        + mac[::-1]
+    )
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    return bytes_to_service_info(payload, address=address)
+
+
+def mho_h413_encrypted_service_info(
+    objects: bytes,
+    *,
+    counter: int,
+) -> BluetoothServiceInfo:
+    """Build a synthetic encrypted MHO-H413 MiBeacon v5 advertisement.
+
+    The real device sends frame control 0x5948 (encrypted, object included,
+    no MAC in the frame), one object per advertisement.
+    """
+    address = "A4:C1:38:12:34:56"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+    frame_control = 0x5948
+    product_id = 0x6BDF
+    header = (
+        frame_control.to_bytes(2, "little")
+        + product_id.to_bytes(2, "little")
+        + bytes([counter])
+    )
+    extended_counter = bytes([0, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    return bytes_to_service_info(payload, address=address)
 
 
 def test_blank_advertisements_then_encrypted():
@@ -347,6 +467,27 @@ def test_bindkey_verified_can_be_unset_legacy():
     assert not device.bindkey_verified
 
 
+def test_Xiaomi_unknown_device_logs_product_id(caplog):
+    """An UNKNOWN Xiaomi device logs its decoded product_id and a readable MAC.
+
+    This is the single datum maintainers need to add support for a new device,
+    so it must appear in the INFO log rather than only being buried in the raw
+    advertisement bytes.
+    """
+    # A valid MiBeacon V2 frame (the LYWSDCGQ advert) with the product_id bytes
+    # (data[2:4], little-endian) replaced by 0xFFFF, which is not registered.
+    data_string = b"P \xff\xff\xa3\xbf.;4-X\r\x10\x04\xb4\x00\x95\x02\n\x10\x01;"
+    advertisement = bytes_to_service_info(data_string, address="58:2D:34:3B:2E:BF")
+
+    device = XiaomiBluetoothDeviceData()
+    with caplog.at_level(logging.INFO):
+        assert not device.supported(advertisement)
+
+    assert "product_id: 0xffff" in caplog.text
+    # MAC is rendered human-readable, not as a raw bytes repr.
+    assert "58:2D:34:3B:2E:BF" in caplog.text
+
+
 def test_Xiaomi_LYWSDCGQ(caplog):
     """Test Xiaomi parser for LYWSDCGQ."""
     data_string = b"P \xaa\x01\xa3\xbf.;4-X\r\x10\x04\xb4\x00\x95\x02\n\x10\x01;"
@@ -545,8 +686,67 @@ def test_Xiaomi_CGDK3():
     )
 
 
+def _assert_temp_humidity_v3(data_string, address, name, model):
+    """Assert an unencrypted MiBeacon V3 obj100d temp/humidity decode.
+
+    Shared by the alarm-clock / temp-humidity variants (LYWSD02, CGC1, CGD1,
+    MHO-C303, MHO-C401) that all reuse the same obj100d combined decoder.
+    """
+    advertisement = bytes_to_service_info(data_string, address=address)
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title=f"{name} ({model})",
+        devices={
+            None: SensorDeviceInfo(
+                name=name,
+                manufacturer="Xiaomi",
+                model=model,
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V3)",
+            )
+        },
+        entity_descriptions={
+            KEY_TEMPERATURE: SensorDescription(
+                device_key=KEY_TEMPERATURE,
+                device_class=DeviceClass.TEMPERATURE,
+                native_unit_of_measurement="°C",
+            ),
+            KEY_HUMIDITY: SensorDescription(
+                device_key=KEY_HUMIDITY,
+                device_class=DeviceClass.HUMIDITY,
+                native_unit_of_measurement="%",
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_TEMPERATURE: SensorValue(
+                name="Temperature", device_key=KEY_TEMPERATURE, native_value=27.2
+            ),
+            KEY_HUMIDITY: SensorValue(
+                name="Humidity", device_key=KEY_HUMIDITY, native_value=49.0
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
+
+
 def test_Xiaomi_LYWSD02():
     """Test Xiaomi parser for LYWSD02."""
+    _assert_temp_humidity_v3(
+        b"P0[\x04\x03L\x94\xb48\xc1\xa4\r\x10\x04\x10\x01\xea\x01",
+        address="A4:C1:38:B4:94:4C",
+        name="Temperature/Humidity Sensor 944C",
+        model="LYWSD02",
+    )
 
 
 def test_Xiaomi_LYWSD03MMC():
@@ -860,10 +1060,22 @@ def test_Xiaomi_XMMF01JQD():
 
 def test_Xiaomi_CGC1():
     """Test Xiaomi parser for CGC1."""
+    _assert_temp_humidity_v3(
+        b"P0<\x0c\x03L\x94\xb48\xc1\xa4\r\x10\x04\x10\x01\xea\x01",
+        address="A4:C1:38:B4:94:4C",
+        name="Alarm Clock 944C",
+        model="CGC1",
+    )
 
 
 def test_Xiaomi_CGD1():
     """Test Xiaomi parser for CGD1."""
+    _assert_temp_humidity_v3(
+        b"P0v\x05\x03L\x94\xb48\xc1\xa4\r\x10\x04\x10\x01\xea\x01",
+        address="A4:C1:38:B4:94:4C",
+        name="3-in-1 Alarm Clock 944C",
+        model="CGD1",
+    )
 
 
 def test_Xiaomi_CGP1W():
@@ -872,14 +1084,66 @@ def test_Xiaomi_CGP1W():
 
 def test_Xiaomi_MHO_C303():
     """Test Xiaomi parser for MHO-C303."""
+    _assert_temp_humidity_v3(
+        b"P0\xd3\x06\x03L\x94\xb48\xc1\xa4\r\x10\x04\x10\x01\xea\x01",
+        address="A4:C1:38:B4:94:4C",
+        name="Alarm Clock 944C",
+        model="MHO-C303",
+    )
 
 
 def test_Xiaomi_MHO_C401():
     """Test Xiaomi parser for MHO-C401."""
+    _assert_temp_humidity_v3(
+        b"P0\x87\x03\x03L\x94\xb48\xc1\xa4\r\x10\x04\x10\x01\xea\x01",
+        address="A4:C1:38:B4:94:4C",
+        name="Temperature/Humidity Sensor 944C",
+        model="MHO-C401",
+    )
 
 
 def test_Xiaomi_JQJCY01YM1():
-    """Test Xiaomi parser for JQJCY01YM."""
+    """Test Xiaomi parser for JQJCY01YM (formaldehyde sensor)."""
+    # Synthesized unencrypted MiBeacon V4 (frctrl 0x4050) for product_id 0x02DF
+    # carrying obj1010 formaldehyde raw=125 -> 1.25 mg/m³.
+    data_string = bytes.fromhex("5040df0201df02008d7cc41010027d00")
+    advertisement = bytes_to_service_info(data_string, address="C4:7C:8D:00:02:DF")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Formaldehyde Sensor 02DF (JQJCY01YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Formaldehyde Sensor 02DF",
+                manufacturer="Xiaomi",
+                model="JQJCY01YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_FORMALDEHYDE: SensorDescription(
+                device_key=KEY_FORMALDEHYDE,
+                device_class=DeviceClass.FORMALDEHYDE,
+                native_unit_of_measurement=UNIT_FORMALDEHYDE,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_FORMALDEHYDE: SensorValue(
+                name="Formaldehyde", device_key=KEY_FORMALDEHYDE, native_value=1.25
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
 
 
 def test_Xiaomi_JTYJGD03MI_smoke():
@@ -1238,6 +1502,17 @@ def test_Xiaomi_Scale1():
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=True
+            ),
+        },
     )
 
 
@@ -1289,6 +1564,17 @@ def test_Xiaomi_Scale1_mass_removed():
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=False
+            ),
+        },
     )
 
 
@@ -1338,6 +1624,17 @@ def test_Xiaomi_Scale1_non_stabilized():
             ),
             KEY_SIGNAL_STRENGTH: SensorValue(
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=False
             ),
         },
     )
@@ -1409,6 +1706,17 @@ def test_Xiaomi_Scale2():
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=True
+            ),
+        },
     )
 
 
@@ -1460,6 +1768,146 @@ def test_Xiaomi_Scale2_non_stabilized():
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=False
+            ),
+        },
+    )
+
+
+def test_Xiaomi_Scale1_reset():
+    """Test Xiaomi parser for Mi Smart Scale (MiScale V1) — person stepped off scale."""
+    # control_byte=0x80 (mass_removed=True), mass=0
+    data_string = b"\x80\x00\x00\xe5\x07\x04\x0b\x10\x13\x01"
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.update(
+        BluetoothServiceInfo(
+            name="MISCA",
+            address="50:FB:19:1B:B5:DC",
+            rssi=-60,
+            manufacturer_data={},
+            service_data={SERVICE_SCALE1: data_string},
+            service_uuids=[SERVICE_SCALE1],
+            source="",
+        )
+    ) == SensorUpdate(
+        title="Mi Smart Scale (B5DC)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Mi Smart Scale (B5DC)",
+                manufacturer="Xiaomi",
+                model="XMTZC01HM/XMTZC04HM",
+                hw_version=None,
+                sw_version=None,
+            )
+        },
+        entity_descriptions={
+            KEY_MASS_NON_STABILIZED: SensorDescription(
+                device_key=KEY_MASS_NON_STABILIZED,
+                device_class=DeviceClass.MASS_NON_STABILIZED,
+                native_unit_of_measurement=Units.MASS_KILOGRAMS,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement=Units.SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+            ),
+        },
+        entity_values={
+            KEY_MASS_NON_STABILIZED: SensorValue(
+                name="Mass Non Stabilized",
+                device_key=KEY_MASS_NON_STABILIZED,
+                native_value=0.0,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=False
+            ),
+        },
+    )
+
+
+def test_Xiaomi_Scale2_reset():
+    """Test Xiaomi parser for Mi Body Composition Scale (MiScale V2).
+
+    Person stepped off scale.
+    """
+    # control_bytes: mass_removed=True, mass_stabilized=False, mass=0
+    data_string = b"\x02\x82\xb2\x07\x05\x04\x0f\x02\x01\x00\x00\x00\x00"
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.update(
+        BluetoothServiceInfo(
+            name="MIBFS",
+            address="50:FB:19:1B:B5:DC",
+            rssi=-60,
+            manufacturer_data={},
+            service_data={SERVICE_SCALE2: data_string},
+            service_uuids=[SERVICE_SCALE2],
+            source="",
+        )
+    ) == SensorUpdate(
+        title="Mi Body Composition Scale (B5DC)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Mi Body Composition Scale (B5DC)",
+                manufacturer="Xiaomi",
+                model="XMTZC02HM/XMTZC05HM/NUN4049CN",
+                hw_version=None,
+                sw_version=None,
+            )
+        },
+        entity_descriptions={
+            KEY_MASS_NON_STABILIZED: SensorDescription(
+                device_key=KEY_MASS_NON_STABILIZED,
+                device_class=DeviceClass.MASS_NON_STABILIZED,
+                native_unit_of_measurement=Units.MASS_KILOGRAMS,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement=Units.SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+            ),
+        },
+        entity_values={
+            KEY_MASS_NON_STABILIZED: SensorValue(
+                name="Mass Non Stabilized",
+                device_key=KEY_MASS_NON_STABILIZED,
+                native_value=0.0,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=False
+            ),
+        },
     )
 
 
@@ -1506,11 +1954,222 @@ def test_Xiaomi_GCLS002():
 
 
 def test_Xiaomi_HHCCPOT002():
-    """Test Xiaomi parser for HHCCPOT002."""
+    """Test Xiaomi parser for HHCCPOT002 (moisture + conductivity)."""
+    # Synthesized unencrypted MiBeacon V2 (frctrl 0x2071, capability byte 0x0D)
+    # for product_id 0x015D carrying obj1008 moisture=64% and obj1009
+    # conductivity=599 µS/cm.
+    data_string = bytes.fromhex("71205d01015d01008d7cc40d081001400910025702")
+    advertisement = bytes_to_service_info(data_string, address="C4:7C:8D:00:01:5D")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Smart Flower Pot 015D (HHCCPOT002)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Smart Flower Pot 015D",
+                manufacturer="Xiaomi",
+                model="HHCCPOT002",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V2)",
+            )
+        },
+        entity_descriptions={
+            KEY_CONDUCTIVITY: SensorDescription(
+                device_key=KEY_CONDUCTIVITY,
+                device_class=DeviceClass.CONDUCTIVITY,
+                native_unit_of_measurement=Units.CONDUCTIVITY,
+            ),
+            KEY_MOISTURE: SensorDescription(
+                device_key=KEY_MOISTURE,
+                device_class=DeviceClass.MOISTURE,
+                native_unit_of_measurement=Units.PERCENTAGE,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_CONDUCTIVITY: SensorValue(
+                name="Conductivity", device_key=KEY_CONDUCTIVITY, native_value=599
+            ),
+            KEY_MOISTURE: SensorValue(
+                name="Moisture", device_key=KEY_MOISTURE, native_value=64
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
 
 
 def test_Xiaomi_WX08ZM():
-    """Test Xiaomi parser for WX08ZM."""
+    """Test Xiaomi parser for WX08ZM (mosquito repellent consumable)."""
+    # Synthesized unencrypted MiBeacon V4 (frctrl 0x4050) for product_id 0x040A
+    # carrying obj1013 consumable (tablet) = 90%.
+    data_string = bytes.fromhex("50400a04010a04008d7cc41310015a")
+    advertisement = bytes_to_service_info(data_string, address="C4:7C:8D:00:04:0A")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Mosquito Repellent 040A (WX08ZM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Mosquito Repellent 040A",
+                manufacturer="Xiaomi",
+                model="WX08ZM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_CONSUMABLE: SensorDescription(
+                device_key=KEY_CONSUMABLE,
+                device_class=ExtendedSensorDeviceClass.CONSUMABLE,
+                native_unit_of_measurement=Units.PERCENTAGE,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_CONSUMABLE: SensorValue(
+                name="Consumable", device_key=KEY_CONSUMABLE, native_value=90
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
+
+
+def test_Xiaomi_loock_safe_v1():
+    """Test Xiaomi parser for the Mi Smart Safe Box (loock.safe.v1)."""
+    # MiBeacon V5 encrypted, product_id 0x09B0, obj100f = 0x01 (door closed).
+    data_string = b"XU\xb0\t:\xcc\xbb\xaa\x9c\xc5p+e\rv\x98\x03\x00\xac\xfa\xda\xb9"
+    advertisement = bytes_to_service_info(data_string, address="70:C5:9C:AA:BB:CC")
+    bindkey = "00112233445566778899aabbccddeeff"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Safe Box BBCC (loock.safe.v1)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Safe Box BBCC",
+                manufacturer="Xiaomi",
+                model="loock.safe.v1",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_DOOR: BinarySensorDescription(
+                device_key=KEY_BINARY_DOOR,
+                device_class=BinarySensorDeviceClass.DOOR,
+            ),
+            KEY_BINARY_LOCK: BinarySensorDescription(
+                device_key=KEY_BINARY_LOCK,
+                device_class=BinarySensorDeviceClass.LOCK,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_DOOR: BinarySensorValue(
+                device_key=KEY_BINARY_DOOR, name="Door", native_value=False
+            ),
+            KEY_BINARY_LOCK: BinarySensorValue(
+                device_key=KEY_BINARY_LOCK, name="Lock", native_value=False
+            ),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("door_state", "expected"), [(0x00, True), (0x01, False), (0xFF, None)]
+)
+def test_Xiaomi_loock_safe_v1_door_state(
+    door_state: int, expected: bool | None
+) -> None:
+    """Door state (obj100f): 0x00 open, 0x01 closed, 0xFF abnormal."""
+    advertisement = sjws02lm_encrypted_service_info(
+        bytes([0x0F, 0x10, 0x01, door_state]), counter=1, product_id=0x09B0
+    )
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    assert device.supported(advertisement)
+    door = device.update(advertisement).binary_entity_values.get(KEY_BINARY_DOOR)
+    assert (door.native_value if door else None) == expected
+
+
+@pytest.mark.parametrize(
+    "door_closed",
+    [
+        "0f100101",  # obj100f door state: closed
+        "07000501a908f06a",  # obj0007 door event: closed
+    ],
+)
+def test_Xiaomi_loock_safe_v1_relocks_on_door_close(door_closed: str) -> None:
+    """The safe sends no lock action, so a closed door means locked again."""
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    unlock = sjws02lm_encrypted_service_info(
+        bytes.fromhex("0b0009200100018000000000"), counter=1, product_id=0x09B0
+    )
+    close = sjws02lm_encrypted_service_info(
+        bytes.fromhex(door_closed), counter=2, product_id=0x09B0
+    )
+    assert device.supported(unlock)
+    assert device.update(unlock).binary_entity_values[KEY_BINARY_LOCK].native_value
+    lock = device.update(close).binary_entity_values[KEY_BINARY_LOCK]
+    assert lock.native_value is False
+
+
+def test_Xiaomi_loock_safe_v1_battery_has_no_voltage() -> None:
+    """The safe reports battery percentage only, no CR2032 voltage estimate."""
+    advertisement = sjws02lm_encrypted_service_info(
+        bytes([0x0A, 0x10, 0x01, 0x19]), counter=1, product_id=0x09B0
+    )
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    assert device.supported(advertisement)
+    values = device.update(advertisement).entity_values
+    assert values[KEY_BATTERY].native_value == 25
+    assert KEY_VOLTAGE not in values
+
+
+def test_Xiaomi_loock_safe_v1_unlock_with_fingerprint() -> None:
+    """Lock event sets the key id, the fingerprint event that follows keeps it."""
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    # obj000b: unlock outside the door with biometrics, key id 0x80010001
+    lock = sjws02lm_encrypted_service_info(
+        bytes.fromhex("0b0009200100018000000000"), counter=1, product_id=0x09B0
+    )
+    # obj0006 as sent by the safe for fingerprint 1, match successful
+    fingerprint = sjws02lm_encrypted_service_info(
+        bytes.fromhex("0600050100462000"), counter=2, product_id=0x09B0
+    )
+    assert device.supported(lock)
+    device.update(lock)
+    update = device.update(fingerprint)
+    assert update.entity_values[KEY_KEY_ID].native_value == "Fingerprint key id 1"
+    assert update.binary_entity_values[KEY_BINARY_FINGERPRINT].native_value is True
 
 
 def test_Xiaomi_MCCGQ02HL():
@@ -1569,7 +2228,49 @@ def test_Xiaomi_MCCGQ02HL():
 
 
 def test_Xiaomi_CGH1():
-    """Test Xiaomi parser for CGH1."""
+    """Test Xiaomi parser for CGH1 (door/window sensor via obj1019)."""
+    # Unencrypted MiBeacon V4: product_id 0x03D6, obj1019 = 0x00 (opened).
+    data_string = b"P@\xd6\x03\x01\xd6\x03\n8\xc1\xa4\x19\x10\x01\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:0A:03:D6")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Door/Window Sensor 03D6 (CGH1)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Door/Window Sensor 03D6",
+                manufacturer="Xiaomi",
+                model="CGH1",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_OPENING: BinarySensorDescription(
+                device_key=KEY_BINARY_OPENING,
+                device_class=BinarySensorDeviceClass.OPENING,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_OPENING: BinarySensorValue(
+                device_key=KEY_BINARY_OPENING, name="Opening", native_value=True
+            ),
+        },
+    )
 
 
 def test_Xiaomi_YM_K1501():
@@ -1581,7 +2282,48 @@ def test_Xiaomi_V_SK152():
 
 
 def test_Xiaomi_SJWS01LM():
-    """Test Xiaomi parser for SJWS01LM."""
+    """Test Xiaomi parser for SJWS01LM (flood detector button press)."""
+    # Unencrypted MiBeacon V4: product_id 0x0863, obj1001 button (press).
+    # SJWS01LM takes the shared press-only branch (obj1001) and fires a
+    # generic BUTTON event.
+    data_string = b"P@c\x08\x01\x01c\x088\xc1\xa4\x01\x10\x03\x00\x00\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:08:63:01")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Flood Detector 6301 (SJWS01LM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Flood Detector 6301",
+                manufacturer="Xiaomi",
+                model="SJWS01LM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
 
 
 def test_Xiaomi_MJWSD06MMC_temperature():
@@ -1670,8 +2412,250 @@ def test_Xiaomi_MJWSD06MMC_humidity():
     )
 
 
+def test_Xiaomi_MJWSD06MMC_new_hw_revision():
+    """Test MJWSD06MMC new hw revision (product_id 0x5BEA, July 2025 batch).
+
+    Same model as 0x55B5 but Xiaomi shipped units broadcasting product_id
+    0x5BEA, which left them undiscovered. See GH #277. The advert below is
+    the 0x55B5 temperature payload re-encrypted under the new product_id, so
+    it must decode identically.
+    """
+    data_string = b"HY\xea[:\xe4\xda\x12\xe2\xb1\xfb\xf5\x12\x00\x00B\xb2\x9fP"
+    bindkey = "4d8f1373fb4d3bab557d0ebd1c78f8c4"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:80:15:07")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Temperature/Humidity Sensor 1507 (MJWSD06MMC)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Temperature/Humidity Sensor 1507",
+                manufacturer="Xiaomi",
+                model="MJWSD06MMC",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_TEMPERATURE: SensorDescription(
+                device_key=KEY_TEMPERATURE,
+                device_class=DeviceClass.TEMPERATURE,
+                native_unit_of_measurement="°C",
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_TEMPERATURE: SensorValue(
+                name="Temperature", device_key=KEY_TEMPERATURE, native_value=25.2
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
+
+
+def test_Xiaomi_ESM787_discovery():
+    """Test Xiaomi parser for the Yanmi ESM787 (product_id 0x78DB).
+
+    The raw advertisement reported in GH #295 is an unencrypted MiBeacon V5
+    discovery beacon (object_include=0): it carries the MAC but no measurement
+    object. Registering 0x78DB is enough to identify the device so Home
+    Assistant can discover it; sensor values arrive on later object-bearing
+    adverts (see test_Xiaomi_ESM787_temperature_humidity).
+    """
+    data_string = b"\x10Y\xdbx\r\xf4\xf8\x028\xc1\xa4"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:02:F8:F4")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.update(advertisement) == SensorUpdate(
+        title="Temperature/Humidity Sensor F8F4 (ESM787)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Temperature/Humidity Sensor F8F4",
+                manufacturer="Yanmi",
+                model="ESM787",
+                hw_version=None,
+                sw_version=None,
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
+
+
+def test_Xiaomi_ESM787_temperature_humidity():
+    """Test Xiaomi parser for the Yanmi ESM787 temperature + humidity.
+
+    Synthesized unencrypted MiBeacon V5 advert for product_id 0x78DB carrying a
+    standard combined temperature/humidity object (obj100d). Built from the real
+    MAC/product_id reported in GH #295 with the object_include frame-control bit
+    set, so it exercises the registered device through the established obj100d
+    decoder (temp=23.5 °C, humidity=48.7 %).
+    """
+    data_string = b"PY\xdbx\r\xf4\xf8\x028\xc1\xa4\r\x10\x04\xeb\x00\xe7\x01"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:02:F8:F4")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.update(advertisement) == SensorUpdate(
+        title="Temperature/Humidity Sensor F8F4 (ESM787)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Temperature/Humidity Sensor F8F4",
+                manufacturer="Yanmi",
+                model="ESM787",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5)",
+            )
+        },
+        entity_descriptions={
+            KEY_TEMPERATURE: SensorDescription(
+                device_key=KEY_TEMPERATURE,
+                device_class=DeviceClass.TEMPERATURE,
+                native_unit_of_measurement="°C",
+            ),
+            KEY_HUMIDITY: SensorDescription(
+                device_key=KEY_HUMIDITY,
+                device_class=DeviceClass.HUMIDITY,
+                native_unit_of_measurement="%",
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_TEMPERATURE: SensorValue(
+                name="Temperature", device_key=KEY_TEMPERATURE, native_value=23.5
+            ),
+            KEY_HUMIDITY: SensorValue(
+                name="Humidity", device_key=KEY_HUMIDITY, native_value=48.7
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
+
+
+def test_malformed_object_does_not_crash_parser():
+    """A truncated object must not abort parsing the whole advertisement.
+
+    Adverts from non-Xiaomi devices that happen to reuse a registered
+    product_id (or corrupted frames) can carry an object whose declared length
+    is shorter than the decoder expects. Here obj4a08 (illuminance, a 4-byte
+    float) is declared with only 3 bytes — its decoder would previously raise
+    ``struct.error`` and abort the entire parse. The parser must instead skip
+    the bad object and still surface the device.
+    """
+    # Unencrypted MiBeacon V5 frame for product_id 0x78DB (ESM787) carrying a
+    # single malformed obj4a08 (typecode 0x4a08 LE, declared length 3).
+    data_string = b"PY\xdbx\r\xf4\xf8\x028\xc1\xa4\x08J\x03\x00\x00\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:02:F8:F4")
+
+    device = XiaomiBluetoothDeviceData()
+    # supported() runs the parse; it must not raise on the malformed object.
+    assert device.supported(advertisement)
+    update = device.update(advertisement)
+
+    # The device is still identified and the malformed illuminance is dropped.
+    assert update.entity_values[KEY_SIGNAL_STRENGTH].native_value == -60
+    assert KEY_ILLUMINANCE not in update.entity_values
+
+
+def test_malformed_object_followed_by_valid_object_still_parses():
+    """A bad object must not swallow valid objects later in the same payload."""
+    # Same frame as above but the malformed obj4a08 is followed by a valid
+    # obj100d (temperature 23.5 °C, humidity 48.7 %).
+    data_string = (
+        b"PY\xdbx\r\xf4\xf8\x028\xc1\xa4"
+        b"\x08J\x03\x00\x00\x00"
+        b"\r\x10\x04\xeb\x00\xe7\x01"
+    )
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:02:F8:F4")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    update = device.update(advertisement)
+
+    assert update.entity_values[KEY_TEMPERATURE].native_value == 23.5
+    assert update.entity_values[KEY_HUMIDITY].native_value == 48.7
+    assert KEY_ILLUMINANCE not in update.entity_values
+
+
 def test_Xiaomi_MJYD02YL():
-    """Test Xiaomi parser for MJYD02YL."""
+    """Test Xiaomi parser for MJYD02YL (motion + light binary sensor)."""
+    # Unencrypted MiBeacon V4: product_id 0x07F6, obj000f carrying 100.
+    # MJYD02YL takes the device-specific obj000f branch: motion=True plus a
+    # light *binary* sensor (True when the raw value >= 100), distinct from the
+    # CGPR1 lux path.
+    data_string = b"P@\xf6\x07\x01\x01\xf6\x078\xc1\xa4\x0f\x00\x03d\x00\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:07:F6:01")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Nightlight F601 (MJYD02YL)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Nightlight F601",
+                manufacturer="Xiaomi",
+                model="MJYD02YL",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_MOTION: BinarySensorDescription(
+                device_key=KEY_BINARY_MOTION,
+                device_class=BinarySensorDeviceClass.MOTION,
+            ),
+            KEY_BINARY_LIGHT: BinarySensorDescription(
+                device_key=KEY_BINARY_LIGHT,
+                device_class=BinarySensorDeviceClass.LIGHT,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_MOTION: BinarySensorValue(
+                device_key=KEY_BINARY_MOTION, name="Motion", native_value=True
+            ),
+            KEY_BINARY_LIGHT: BinarySensorValue(
+                device_key=KEY_BINARY_LIGHT, name="Light", native_value=True
+            ),
+        },
+    )
 
 
 def test_Xiaomi_MUE4094RT():
@@ -1718,7 +2702,60 @@ def test_Xiaomi_MUE4094RT():
 
 
 def test_Xiaomi_CGPR1():
-    """Test Xiaomi parser for CGPR1."""
+    """Test Xiaomi parser for CGPR1 (motion + illuminance in lux)."""
+    # Unencrypted MiBeacon V4: product_id 0x0A83, obj000f carrying 100 lux.
+    # CGPR1 takes the device-specific obj000f branch that reports the raw
+    # illuminance value as lux (distinct from the MJYD02YL/RTCGQ02LM
+    # light *binary* sensor path).
+    data_string = b"P@\x83\n\x01\x83\x00\n8\xc1\xa4\x0f\x00\x03d\x00\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:0A:00:83")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Motion/Light Sensor 0083 (CGPR1)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Motion/Light Sensor 0083",
+                manufacturer="Xiaomi",
+                model="CGPR1",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_ILLUMINANCE: SensorDescription(
+                device_key=KEY_ILLUMINANCE,
+                device_class=DeviceClass.ILLUMINANCE,
+                native_unit_of_measurement=Units.LIGHT_LUX,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_ILLUMINANCE: SensorValue(
+                name="Illuminance", device_key=KEY_ILLUMINANCE, native_value=100
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_MOTION: BinarySensorDescription(
+                device_key=KEY_BINARY_MOTION,
+                device_class=BinarySensorDeviceClass.MOTION,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_MOTION: BinarySensorValue(
+                device_key=KEY_BINARY_MOTION, name="Motion", native_value=True
+            ),
+        },
+    )
 
 
 def test_Xiaomi_MMC_T201_1():
@@ -1764,13 +2801,47 @@ def test_Xiaomi_MMC_T201_1():
             KEY_TEMPERATURE: SensorValue(
                 name="Temperature",
                 device_key=KEY_TEMPERATURE,
-                native_value=36.87199806168224,
+                native_value=36.431621704000015,
             ),
             KEY_SIGNAL_STRENGTH: SensorValue(
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
     )
+
+
+def test_mmc_t201_body_temperature_matches_app():
+    """Body temperature of MMC-T201 against values shown by the vendor app."""
+    # (skin, outer, shown in the app); the app reads a few seconds apart
+    for temp1, temp2, app in (
+        (37.35, 36.60, 37.93),
+        (37.40, 36.75, 37.91),
+        (37.46, 37.05, 37.87),
+        (37.47, 37.15, 37.86),
+    ):
+        assert mmc_t201_body_temperature(temp1, temp2) == pytest.approx(app, abs=0.04)
+    # below the prediction range and without an outer reading: skin temperature
+    assert mmc_t201_body_temperature(30.0, 29.0) == 30.0
+    assert mmc_t201_body_temperature(37.0, 0.0) == 37.0
+
+
+def test_Xiaomi_MMC_T201_1_error_codes():
+    """MMC-T201-1 error codes (raw >= 0x7FF0) are not reported as temperatures."""
+    # outer sensor error 0x7FF2 (sent off-body): skin temperature only
+    data_string = b'p"\xdb\x00o\xc1o\xdd\xf9\x81\x00\t\x00 \x05\xf8\x08\xf2\x7fB'
+    advertisement = bytes_to_service_info(data_string, address="00:81:F9:DD:6F:C1")
+    device = XiaomiBluetoothDeviceData()
+    values = device.update(advertisement).entity_values
+    assert values[KEY_TEMPERATURE].native_value == 22.96
+    assert values[KEY_BATTERY].native_value == 66
+
+    # skin sensor error: no temperature at all, battery still reported
+    data_string = b'p"\xdb\x00o\xc1o\xdd\xf9\x81\x00\t\x00 \x05\xf0\x7f\xf2\x7fB'
+    advertisement = bytes_to_service_info(data_string, address="00:81:F9:DD:6F:C1")
+    device = XiaomiBluetoothDeviceData()
+    values = device.update(advertisement).entity_values
+    assert KEY_TEMPERATURE not in values
+    assert values[KEY_BATTERY].native_value == 66
 
 
 def test_Xiaomi_MMC_W505():
@@ -1985,6 +3056,70 @@ def test_Xiaomi_ZNMS16LM_fingerprint():
     )
 
 
+def test_Xiaomi_ZNMS16LM_fingerprint_low_quality():
+    """Test ZNMS16LM low-quality fingerprint result (match_byte 0x03)."""
+    data_string = (
+        b"PD\x9e\x06B\x91\x8a\xebD\x1f\xd7" b"\x06\x00\x05\x00\x00\x00\x00\x03"
+    )
+    advertisement = bytes_to_service_info(data_string, address="D7:1F:44:EB:8A:91")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Door Lock 8A91 (ZNMS16LM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Door Lock 8A91",
+                manufacturer="Xiaomi",
+                model="ZNMS16LM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+            KEY_KEY_ID: SensorDescription(
+                device_key=KEY_KEY_ID,
+                device_class=ExtendedSensorDeviceClass.KEY_ID,
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+            KEY_KEY_ID: SensorValue(
+                name="Key id", device_key=KEY_KEY_ID, native_value="administrator"
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_FINGERPRINT: BinarySensorDescription(
+                device_key=KEY_BINARY_FINGERPRINT,
+                device_class=ExtendedBinarySensorDeviceClass.FINGERPRINT,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_FINGERPRINT: BinarySensorValue(
+                device_key=KEY_BINARY_FINGERPRINT,
+                name="Fingerprint",
+                native_value=False,
+            ),
+        },
+        events={
+            KEY_EVENT_FINGERPRINT: Event(
+                device_key=KEY_EVENT_FINGERPRINT,
+                name="Fingerprint",
+                event_type="low_quality_too_light_fuzzy",
+                event_properties=None,
+            ),
+        },
+    )
+
+
 def test_Xiaomi_ZNMS16LM_lock():
     """Test Xiaomi parser for ZNMS16LM."""
     data_string = b"PD\x9e\x06C\x91\x8a\xebD\x1f\xd7\x0b\x00\t" b" \x02\x00\x01\x80|D/a"
@@ -2054,6 +3189,29 @@ def test_Xiaomi_ZNMS16LM_lock():
                 event_properties=None,
             ),
         },
+    )
+
+
+def test_Xiaomi_ZNMS16LM_lock_bluetooth_key():
+    """A high Bluetooth key_id must not be misread as a method-encoded key.
+
+    key_id 0x10000000 (268435456) lies above the old (typo'd) 0x7FFFFFF
+    boundary but below the real int32 max 0x7FFFFFFF, so it must decode as a
+    Bluetooth key rather than spilling into the 0x8000xxxx fingerprint bucket.
+    """
+    # Same advert as test_Xiaomi_ZNMS16LM_lock, key_id bytes set to
+    # 00 00 00 10 (little-endian 0x10000000).
+    data_string = b"PD\x9e\x06C\x91\x8a\xebD\x1f\xd7\x0b\x00\t" b" \x00\x00\x00\x10|D/a"
+    advertisement = bytes_to_service_info(data_string, address="D7:1F:44:EB:8A:91")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+
+    result = device.update(advertisement)
+    assert result.entity_values[KEY_KEY_ID] == SensorValue(
+        name="Key id",
+        device_key=KEY_KEY_ID,
+        native_value="Bluetooth key 268435456",
     )
 
 
@@ -2196,7 +3354,47 @@ def test_Xiaomi_Lockin_SV40_door():
 
 
 def test_Xiaomi_YLAI003():
-    """Test Xiaomi parser for YLAI003."""
+    """Test Xiaomi parser for YLAI003 (wireless switch press)."""
+    # Unencrypted MiBeacon V4: product_id 0x07BF, obj1001 button (press).
+    # YLAI003 supports press/double_press/long_press; press_type 0 -> press.
+    data_string = b"P@\xbf\x07\x01\x01\xbf\x078\xc1\xa4\x01\x10\x03\x00\x00\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:07:BF:01")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Wireless Switch BF01 (YLAI003)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Wireless Switch BF01",
+                manufacturer="Xiaomi",
+                model="YLAI003",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
 
 
 def test_Xiaomi_YLYK01YL():
@@ -2253,15 +3451,132 @@ def test_Xiaomi_YLYK01YL():
 
 
 def test_Xiaomi_YLYK01YL_FANCL():
-    """Test Xiaomi parser for YLYK01YL-FANCL."""
+    """Test Xiaomi parser for YLYK01YL-FANCL (fan remote, product_id 0x068E)."""
+    # MiBeacon V3 button object (obj0010), button_type=0 press -> "fan" command.
+    data_string = bytes.fromhex("50308e063f7450e94124f8011003000000")
+    advertisement = bytes_to_service_info(data_string, address="F8:24:41:E9:50:74")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Fan Remote Control 5074 (YLYK01YL-FANCL)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Fan Remote Control 5074",
+                manufacturer="Xiaomi",
+                model="YLYK01YL-FANCL",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V3)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        events={
+            DeviceKey(key="button_fan", device_id=None): Event(
+                device_key=DeviceKey(key="button_fan", device_id=None),
+                name="Button Fan",
+                event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
 
 
 def test_Xiaomi_YLYK01YL_VENFAN():
-    """Test Xiaomi parser for YLYK01YL-VENFAN."""
+    """Test Xiaomi parser for YLYK01YL-VENFAN (product_id 0x04E6)."""
+    # MiBeacon V3 button object (obj0010), button_type=0 press -> "swing" command.
+    data_string = bytes.fromhex("5030e6043f7450e94124f8011003000000")
+    advertisement = bytes_to_service_info(data_string, address="F8:24:41:E9:50:74")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Ventilator Fan Remote Control 5074 (YLYK01YL-VENFAN)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Ventilator Fan Remote Control 5074",
+                manufacturer="Xiaomi",
+                model="YLYK01YL-VENFAN",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V3)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        events={
+            DeviceKey(key="button_swing", device_id=None): Event(
+                device_key=DeviceKey(key="button_swing", device_id=None),
+                name="Button Swing",
+                event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
 
 
 def test_Xiaomi_YLYB01YL_BHFRC():
-    """Test Xiaomi parser for YLYB01YL-BHFRC."""
+    """Test Xiaomi parser for YLYB01YL-BHFRC (product_id 0x03BF)."""
+    # MiBeacon V3 button object (obj0010), button_type=0 press -> "stop" command.
+    data_string = bytes.fromhex("5030bf033f7450e94124f8011003000000")
+    advertisement = bytes_to_service_info(data_string, address="F8:24:41:E9:50:74")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Bathroom Heater Remote 5074 (YLYB01YL-BHFRC)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Bathroom Heater Remote 5074",
+                manufacturer="Xiaomi",
+                model="YLYB01YL-BHFRC",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V3)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        events={
+            DeviceKey(key="button_stop", device_id=None): Event(
+                device_key=DeviceKey(key="button_stop", device_id=None),
+                name="Button Stop",
+                event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
 
 
 def test_Xiaomi_YLKG07YL_press():
@@ -2351,7 +3666,126 @@ def test_Xiaomi_YLKG07YL_rotate():
 
 
 def test_Xiaomi_K9B():
-    """Test Xiaomi parser for K9B."""
+    """Test Xiaomi parser for K9B 1/2/3-button switches (obj1001)."""
+    # Unencrypted MiBeacon V4, obj1001 button. The K9B branches map the raw
+    # press_type to press/double_press/long_press and fan the event out to the
+    # left/middle/right buttons the pressed button_type touches.
+    signal = {
+        KEY_SIGNAL_STRENGTH: SensorDescription(
+            device_key=KEY_SIGNAL_STRENGTH,
+            device_class=DeviceClass.SIGNAL_STRENGTH,
+            native_unit_of_measurement="dBm",
+        ),
+    }
+    signal_val = {
+        KEY_SIGNAL_STRENGTH: SensorValue(
+            name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+        ),
+    }
+    key_button_middle = DeviceKey(key="button_middle", device_id=None)
+    key_button_right = DeviceKey(key="button_right", device_id=None)
+
+    # K9B-1BTN (0x1568): single button, press.
+    data_string = b"P@h\x15\x01\x01h\x158\xc1\xa4\x01\x10\x03\x00\x00\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:15:68:01")
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.update(advertisement) == SensorUpdate(
+        title="Switch (single button) 6801 (K9B-1BTN)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Switch (single button) 6801",
+                manufacturer="Xiaomi",
+                model="K9B-1BTN",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions=signal,
+        entity_values=signal_val,
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
+
+    # K9B-2BTN (0x1569): button_type 2 presses both left and right.
+    data_string = b"P@i\x15\x01\x01i\x158\xc1\xa4\x01\x10\x03\x02\x00\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:15:69:01")
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.update(advertisement) == SensorUpdate(
+        title="Switch (double button) 6901 (K9B-2BTN)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Switch (double button) 6901",
+                manufacturer="Xiaomi",
+                model="K9B-2BTN",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions=signal,
+        entity_values=signal_val,
+        events={
+            KEY_EVENT_BUTTON_LEFT: Event(
+                device_key=KEY_EVENT_BUTTON_LEFT,
+                name="Button Left",
+                event_type="press",
+                event_properties=None,
+            ),
+            key_button_right: Event(
+                device_key=key_button_right,
+                name="Button Right",
+                event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
+
+    # K9B-3BTN (0x0DFD): button_type 6 presses all three; press_type 1 = long_press.
+    data_string = b"P@\xfd\r\x01\x01\xfd\r8\xc1\xa4\x01\x10\x03\x06\x00\x01"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:0D:FD:01")
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.update(advertisement) == SensorUpdate(
+        title="Switch (triple button) FD01 (K9B-3BTN)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Switch (triple button) FD01",
+                manufacturer="Xiaomi",
+                model="K9B-3BTN",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions=signal,
+        entity_values=signal_val,
+        events={
+            KEY_EVENT_BUTTON_LEFT: Event(
+                device_key=KEY_EVENT_BUTTON_LEFT,
+                name="Button Left",
+                event_type="long_press",
+                event_properties=None,
+            ),
+            key_button_middle: Event(
+                device_key=key_button_middle,
+                name="Button Middle",
+                event_type="long_press",
+                event_properties=None,
+            ),
+            key_button_right: Event(
+                device_key=key_button_right,
+                name="Button Right",
+                event_type="long_press",
+                event_properties=None,
+            ),
+        },
+    )
 
 
 def test_Xiaomi_HS1BB_MI_obj4803():
@@ -2607,6 +4041,59 @@ def test_Xiaomi_MS1BB_MI_obj4a12():
     )
 
 
+def test_Xiaomi_MS1BB_MI_obj4a1a():
+    """Test Xiaomi parser for Linptech MS1BB(MI) with obj4a1a."""
+    data_string = b"PY\x89\x18\x01g\xe5f8\xc1\xa4\x1a\x4a\x01\x01"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:66:E5:67")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.update(advertisement) == SensorUpdate(
+        title="Door/Window Sensor E567 (MS1BB(MI))",
+        devices={
+            None: SensorDeviceInfo(
+                name="Door/Window Sensor E567",
+                manufacturer="Xiaomi",
+                model="MS1BB(MI)",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_OPENING: BinarySensorDescription(
+                device_key=KEY_BINARY_OPENING,
+                device_class=BinarySensorDeviceClass.OPENING,
+            ),
+            KEY_BINARY_DOOR_LEFT_OPEN: BinarySensorDescription(
+                device_key=KEY_BINARY_DOOR_LEFT_OPEN,
+                device_class=ExtendedBinarySensorDeviceClass.DOOR_LEFT_OPEN,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_OPENING: BinarySensorValue(
+                device_key=KEY_BINARY_OPENING, name="Opening", native_value=True
+            ),
+            KEY_BINARY_DOOR_LEFT_OPEN: BinarySensorValue(
+                device_key=KEY_BINARY_DOOR_LEFT_OPEN,
+                name="Door left open",
+                native_value=True,
+            ),
+        },
+    )
+
+
 def test_Xiaomi_MS1BB_MI_obj4a13():
     """Test Xiaomi parser for Linptech MS1BB(MI) with obj4a13."""
     data_string = b"XY\x89\x18\x91g\xe5f8\xc1\xa4\xd6\x12\rm&\x00\x00o\xbc\x0c\xb4"
@@ -2694,6 +4181,113 @@ def test_Xiaomi_RS1BB_MI_obj4806():
             ),
         },
     )
+
+
+@pytest.mark.parametrize(
+    ("object_type", "object_value", "entity_key", "expected_state"),
+    [
+        (0x4806, 1, KEY_BOTTOM_SUBMERSION, True),
+        (0x4806, 0, KEY_BOTTOM_SUBMERSION, False),
+    ],
+)
+def test_zhiee_flood_sj01_water_state(
+    object_type: int,
+    object_value: int,
+    entity_key: DeviceKey,
+    expected_state: bool,
+) -> None:
+    """Test both persistent states and transition events from SJWS02LM."""
+    objects = object_type.to_bytes(2, "little") + bytes([1, object_value])
+    advertisement = sjws02lm_encrypted_service_info(
+        objects, counter=object_value + 1, product_id=0x7712
+    )
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bindkey)
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    update = device.update(advertisement)
+
+    assert device.sleepy_device
+    assert update.devices[None].model == "zhiee.flood.sj01"
+    assert (
+        update.binary_entity_descriptions[entity_key].device_class
+        == BinarySensorDeviceClass.MOISTURE
+    )
+    assert update.binary_entity_values[entity_key].native_value is expected_state
+
+
+@pytest.mark.parametrize(
+    ("object_type", "object_value", "entity_key", "expected_state"),
+    [
+        (0x4806, 1, KEY_BOTTOM_SUBMERSION, True),
+        (0x4806, 0, KEY_BOTTOM_SUBMERSION, False),
+        (0x487B, 1, KEY_TOP_SPLASH, True),
+        (0x487B, 0, KEY_TOP_SPLASH, False),
+        (0x4A68, 0, KEY_BOTTOM_SUBMERSION, True),
+        (0x4A68, 1, KEY_BOTTOM_SUBMERSION, False),
+        (0x4A68, 2, KEY_TOP_SPLASH, True),
+        (0x4A68, 3, KEY_TOP_SPLASH, False),
+    ],
+)
+def test_Xiaomi_SJWS02LM_water_state(
+    object_type: int,
+    object_value: int,
+    entity_key: DeviceKey,
+    expected_state: bool,
+) -> None:
+    """Test both persistent states and transition events from SJWS02LM."""
+    objects = object_type.to_bytes(2, "little") + bytes([1, object_value])
+    advertisement = sjws02lm_encrypted_service_info(objects, counter=object_value + 1)
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bindkey)
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    update = device.update(advertisement)
+
+    assert device.sleepy_device
+    assert update.devices[None].model == "SJWS02LM"
+    assert (
+        update.binary_entity_descriptions[entity_key].device_class
+        == BinarySensorDeviceClass.MOISTURE
+    )
+    assert update.binary_entity_values[entity_key].native_value is expected_state
+
+
+def test_Xiaomi_SJWS02LM_battery_percentage() -> None:
+    """Test that object 0x4C03 is the direct battery percentage."""
+    objects = (0x4C03).to_bytes(2, "little") + bytes([1, 50])
+    advertisement = sjws02lm_encrypted_service_info(objects, counter=9)
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bindkey)
+    assert device.supported(advertisement)
+    update = device.update(advertisement)
+
+    assert update.entity_values[KEY_BATTERY].native_value == 50
+
+
+@pytest.mark.parametrize(
+    ("parser", "payload", "device_type"),
+    [
+        (obj4806, b"", "SJWS02LM"),
+        (obj487b, b"", "SJWS02LM"),
+        (obj487b, b"\x01", "OTHER_MODEL"),
+        (obj4a68, b"", "SJWS02LM"),
+        (obj4a68, b"\x00", "OTHER_MODEL"),
+        (obj4a68, b"\x04", "SJWS02LM"),
+    ],
+)
+def test_Xiaomi_SJWS02LM_ignores_invalid_or_unrelated_objects(
+    parser: Callable[[bytes, XiaomiBluetoothDeviceData, str], dict[str, Any]],
+    payload: bytes,
+    device_type: str,
+) -> None:
+    """Do not create states from malformed data or another Xiaomi model."""
+    device = Mock()
+    assert parser(payload, device, device_type) == {}
+    device.update_predefined_binary_sensor.assert_not_called()
 
 
 def test_Xiaomi_XMWXKG01YL():
@@ -3018,7 +4612,79 @@ def test_Xiaomi_HS1BB_illuminanca_and_motion():
 
 
 def test_Xiaomi_DSL_C08():
-    """Test Xiaomi parser for DSL-C08."""
+    """Test Xiaomi parser for DSL-C08 (lift handle outside -> obj0008)."""
+    # Unencrypted MiBeacon V4: product_id 0x0380, obj0008 = 0x00.
+    # DSL-C08 takes the device-specific branch: armed sensor, lock binary
+    # sensor, a lock_outside_the_door event and a "manual" lock-method sensor.
+    KEY_BINARY_ARMED = DeviceKey(
+        key=ExtendedBinarySensorDeviceClass.ARMED, device_id=None
+    )
+    KEY_EVENT_LOCK = DeviceKey(key="lock", device_id=None)
+    data_string = b"P@\x80\x03\x01\x80\x03\n8\xc1\xa4\x08\x00\x01\x00"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:0A:03:80")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert not device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Door Lock 0380 (DSL-C08)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Door Lock 0380",
+                manufacturer="Xiaomi",
+                model="DSL-C08",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V4)",
+            )
+        },
+        entity_descriptions={
+            KEY_LOCK_METHOD: SensorDescription(
+                device_key=KEY_LOCK_METHOD,
+                device_class=ExtendedSensorDeviceClass.LOCK_METHOD,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_LOCK_METHOD: SensorValue(
+                name="Lock method",
+                device_key=KEY_LOCK_METHOD,
+                native_value="manual",
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_ARMED: BinarySensorDescription(
+                device_key=KEY_BINARY_ARMED,
+                device_class=ExtendedBinarySensorDeviceClass.ARMED,
+            ),
+            KEY_BINARY_LOCK: BinarySensorDescription(
+                device_key=KEY_BINARY_LOCK,
+                device_class=BinarySensorDeviceClass.LOCK,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_ARMED: BinarySensorValue(
+                device_key=KEY_BINARY_ARMED, name="Armed", native_value=True
+            ),
+            KEY_BINARY_LOCK: BinarySensorValue(
+                device_key=KEY_BINARY_LOCK, name="Lock", native_value=True
+            ),
+        },
+        events={
+            KEY_EVENT_LOCK: Event(
+                device_key=KEY_EVENT_LOCK,
+                name="Lock",
+                event_type="lock_outside_the_door",
+                event_properties=None,
+            ),
+        },
+    )
 
 
 def test_Xiaomi_RTCGQ02LM_light_and_motion():
@@ -3414,9 +5080,98 @@ def test_Xiaomi_Scale_S200_MJTZC02YM():
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
-        binary_entity_descriptions={},
-        binary_entity_values={},
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=True
+            ),
+        },
     )
+
+    # Idle advertisement (no object) sent after the measurement resets stabilized
+    idle = bytes_to_service_info(
+        b"\x10Y\x04L\x01\x29\xd7\x27\x6f\x7b\xd0", address="D0:7B:6F:27:D7:29"
+    )
+    update = device.update(idle)
+    assert update.binary_entity_values[KEY_STABILIZED].native_value is False
+
+
+def test_Xiaomi_Scale_S200_MJTZC02YM_ms112():
+    """Test Xiaomi parser for Xiaomi Smart Scale S200 MJTZC02YM (ms112, 0x4D36)."""
+    data_string = bytes.fromhex("4859364d7c3c4c1c3d12a3618cd4bc739c310000c1e68875")
+    advertisement = bytes_to_service_info(data_string, address="D0:7B:6F:39:1F:BC")
+    bindkey = "20de8dcdeec1f7f748cd481e196cfb9f"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Smart Scale S200 1FBC (MJTZC02YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Smart Scale S200 1FBC",
+                manufacturer="Xiaomi",
+                model="MJTZC02YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_MASS: SensorDescription(
+                device_key=KEY_MASS,
+                device_class=DeviceClass.MASS,
+                native_unit_of_measurement=Units.MASS_KILOGRAMS,
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_MASS: SensorValue(
+                name="Mass",
+                device_key=KEY_MASS,
+                native_value=103.4,
+            ),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID",
+                device_key=KEY_PROFILE_ID,
+                native_value=1,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=True
+            ),
+        },
+    )
+
+    # Idle advertisement (no object) sent after the measurement resets stabilized
+    idle = bytes_to_service_info(
+        bytes.fromhex("105b364d7cbc1f396f7bd0"), address="D0:7B:6F:39:1F:BC"
+    )
+    update = device.update(idle)
+    assert update.binary_entity_values[KEY_STABILIZED].native_value is False
 
 
 def test_Xiaomi_Scale_S400_MJTZC01YM():
@@ -3446,9 +5201,9 @@ def test_Xiaomi_Scale_S400_MJTZC01YM():
                 device_class=DeviceClass.MASS,
                 native_unit_of_measurement=Units.MASS_KILOGRAMS,
             ),
-            KEY_IMPEDANCE: SensorDescription(
-                device_key=KEY_IMPEDANCE,
-                device_class=DeviceClass.IMPEDANCE,
+            KEY_IMPEDANCE_LOW: SensorDescription(
+                device_key=KEY_IMPEDANCE_LOW,
+                device_class=ExtendedSensorDeviceClass.IMPEDANCE_LOW,
                 native_unit_of_measurement=Units.OHM,
             ),
             KEY_HEART_RATE: SensorDescription(
@@ -3473,9 +5228,9 @@ def test_Xiaomi_Scale_S400_MJTZC01YM():
                 device_key=KEY_MASS,
                 native_value=69.9,
             ),
-            KEY_IMPEDANCE: SensorValue(
-                name="Impedance",
-                device_key=KEY_IMPEDANCE,
+            KEY_IMPEDANCE_LOW: SensorValue(
+                name="Impedance Low",
+                device_key=KEY_IMPEDANCE_LOW,
                 native_value=543.2,
             ),
             KEY_HEART_RATE: SensorValue(
@@ -3492,14 +5247,25 @@ def test_Xiaomi_Scale_S400_MJTZC01YM():
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
-        binary_entity_descriptions={},
-        binary_entity_values={},
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized",
+                device_key=KEY_STABILIZED,
+                native_value=False,
+            ),
+        },
     )
 
 
 def test_Xiaomi_Scale_S400_MJTZC01YM_packet_2():
     """Test Xiaomi parser for Xiaomi Body Composition Scale S400 MJTZC01YM
-    (second packet with only low frequency impedance).
+    (second packet with only high frequency impedance).
     """
     data_string = b"HY\xd5;\x0b\xd6\xef\x0b%\xdbrx^~/F\xd6\x00\x00\x00\xd8d-\xf6"
     advertisement = bytes_to_service_info(data_string, address="8C:D0:B2:F6:BE:EF")
@@ -3521,9 +5287,9 @@ def test_Xiaomi_Scale_S400_MJTZC01YM_packet_2():
             )
         },
         entity_descriptions={
-            KEY_IMPEDANCE_LOW: SensorDescription(
-                device_key=KEY_IMPEDANCE_LOW,
-                device_class=ExtendedSensorDeviceClass.IMPEDANCE_LOW,
+            KEY_IMPEDANCE_HIGH: SensorDescription(
+                device_key=KEY_IMPEDANCE_HIGH,
+                device_class=ExtendedSensorDeviceClass.IMPEDANCE_HIGH,
                 native_unit_of_measurement=Units.OHM,
             ),
             KEY_PROFILE_ID: SensorDescription(
@@ -3538,9 +5304,9 @@ def test_Xiaomi_Scale_S400_MJTZC01YM_packet_2():
             ),
         },
         entity_values={
-            KEY_IMPEDANCE_LOW: SensorValue(
-                name="Impedance Low",
-                device_key=KEY_IMPEDANCE_LOW,
+            KEY_IMPEDANCE_HIGH: SensorValue(
+                name="Impedance High",
+                device_key=KEY_IMPEDANCE_HIGH,
                 native_value=497.6,
             ),
             KEY_PROFILE_ID: SensorValue(
@@ -3552,8 +5318,90 @@ def test_Xiaomi_Scale_S400_MJTZC01YM_packet_2():
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
         },
-        binary_entity_descriptions={},
-        binary_entity_values={},
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized",
+                device_key=KEY_STABILIZED,
+                native_value=True,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_Scale_S400_Pro_MJTZC03YM_packet_2():
+    """Test Xiaomi parser for S400 Pro MJTZC03YM (second packet with only
+    high frequency impedance). The Pro sets all mass bits (0x7FF) instead of 0.
+    """
+    data_string = b"HY\x05K\x12\xa3\xbcm\xb8)\x94\xe1\r\xd1b\xd04\x00\x00\x00^U\xf7\xe5"
+    advertisement = bytes_to_service_info(data_string, address="D0:7B:6F:F6:BE:EF")
+    bindkey = "5b3c8a1e9d2f47c6b0a4e8d1c7f29a63"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Body Composition Scale BEEF (MJTZC03YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Body Composition Scale BEEF",
+                manufacturer="Xiaomi",
+                model="MJTZC03YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_IMPEDANCE_HIGH: SensorDescription(
+                device_key=KEY_IMPEDANCE_HIGH,
+                device_class=ExtendedSensorDeviceClass.IMPEDANCE_HIGH,
+                native_unit_of_measurement=Units.OHM,
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_IMPEDANCE_HIGH: SensorValue(
+                name="Impedance High",
+                device_key=KEY_IMPEDANCE_HIGH,
+                native_value=498.0,
+            ),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID",
+                device_key=KEY_PROFILE_ID,
+                native_value=1,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized",
+                device_key=KEY_STABILIZED,
+                native_value=True,
+            ),
+        },
     )
 
 
@@ -3595,6 +5443,299 @@ def test_Xiaomi_XMWS01XS_press():
                 name="Button Left",
                 event_type="press",
                 event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_Scale_S400_MJTZC01YM_socks():
+    """Test Xiaomi parser for S400 — measurement with socks (no impedance)."""
+    data_string = (
+        b"HY\xd5;\x71\x53\x04\x38\xb5\x89\x4b"
+        b"\x24\x2c\x20\x99\x08\xda\x00\x00\x00\x47\x9e\xcd\xa3"
+    )
+    advertisement = bytes_to_service_info(data_string, address="04:AE:47:67:C6:7C")
+    bindkey = "02d2900363ef629c736a4549677acbee"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Body Composition Scale C67C (MJTZC01YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Body Composition Scale C67C",
+                manufacturer="Xiaomi",
+                model="MJTZC01YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_MASS: SensorDescription(
+                device_key=KEY_MASS,
+                device_class=DeviceClass.MASS,
+                native_unit_of_measurement=Units.MASS_KILOGRAMS,
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_MASS: SensorValue(name="Mass", device_key=KEY_MASS, native_value=74.7),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID", device_key=KEY_PROFILE_ID, native_value=1
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=True
+            ),
+        },
+    )
+
+
+def test_Xiaomi_Scale_S400_MJTZC01YM_reset():
+    """Test Xiaomi parser for S400 — person stepped off scale."""
+    data_string = (
+        b"HY\xd5;\x72\x03\x6c\x67\x94\x35\x5a"
+        b"\x19\xdb\xc8\x64\xbf\xb3\x00\x00\x00\xe4\x15\x1d\xc8"
+    )
+    advertisement = bytes_to_service_info(data_string, address="04:AE:47:67:C6:7C")
+    bindkey = "02d2900363ef629c736a4549677acbee"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Body Composition Scale C67C (MJTZC01YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Body Composition Scale C67C",
+                manufacturer="Xiaomi",
+                model="MJTZC01YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID", device_key=KEY_PROFILE_ID, native_value=1
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized", device_key=KEY_STABILIZED, native_value=False
+            ),
+        },
+    )
+
+
+def test_Xiaomi_Scale_S400_MJTZC01YM_product_id_4fc2():
+    """Test Xiaomi parser for an S400 MJTZC01YM unit with product ID 0x4FC2."""
+    data_string = b"\x10Y\xc2O\x04V4\x128\xc1\xa4"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:12:34:56")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.device_id == 0x4FC2
+    assert device.device_type == "MJTZC01YM"
+
+
+def test_Xiaomi_Scale_4_Pro_MJTZC05YM():
+    """Test Xiaomi parser for Xiaomi Body Composition Scale 4 Pro MJTZC05YM."""
+    data_string = b'HY\x98\x8c\n\x07\x9ds[\x08\xbe\x0c^\x97f\xc1\x8b\x00\x00\x00_"[-'
+    advertisement = bytes_to_service_info(data_string, address="24:64:77:AA:BB:CC")
+    bindkey = "00112233445566778899aabbccddeeff"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Body Composition Scale 4 Pro BBCC (MJTZC05YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Body Composition Scale 4 Pro BBCC",
+                manufacturer="Xiaomi",
+                model="MJTZC05YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_MASS: SensorDescription(
+                device_key=KEY_MASS,
+                device_class=DeviceClass.MASS,
+                native_unit_of_measurement=Units.MASS_KILOGRAMS,
+            ),
+            KEY_IMPEDANCE_LOW: SensorDescription(
+                device_key=KEY_IMPEDANCE_LOW,
+                device_class=ExtendedSensorDeviceClass.IMPEDANCE_LOW,
+                native_unit_of_measurement=Units.OHM,
+            ),
+            KEY_HEART_RATE: SensorDescription(
+                device_key=KEY_HEART_RATE,
+                device_class=ExtendedSensorDeviceClass.HEART_RATE,
+                native_unit_of_measurement="bpm",
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_MASS: SensorValue(
+                name="Mass",
+                device_key=KEY_MASS,
+                native_value=70.5,
+            ),
+            KEY_IMPEDANCE_LOW: SensorValue(
+                name="Impedance Low",
+                device_key=KEY_IMPEDANCE_LOW,
+                native_value=512.3,
+            ),
+            KEY_HEART_RATE: SensorValue(
+                name="Heart Rate",
+                device_key=KEY_HEART_RATE,
+                native_value=78,
+            ),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID",
+                device_key=KEY_PROFILE_ID,
+                native_value=1,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized",
+                device_key=KEY_STABILIZED,
+                native_value=False,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_Scale_4_Pro_MJTZC05YM_packet_2():
+    """Test Xiaomi parser for Xiaomi Body Composition Scale 4 Pro MJTZC05YM
+    (second packet with only high frequency impedance).
+    """
+    data_string = (
+        b'HY\x98\x8c\x0b\x98"o^\x11I\x9a\xf5\xd4\xdf\xfd\r\x00\x00\x00\xa7\xd5d\xc2'
+    )
+    advertisement = bytes_to_service_info(data_string, address="24:64:77:AA:BB:CC")
+    bindkey = "00112233445566778899aabbccddeeff"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Body Composition Scale 4 Pro BBCC (MJTZC05YM)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Body Composition Scale 4 Pro BBCC",
+                manufacturer="Xiaomi",
+                model="MJTZC05YM",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_IMPEDANCE_HIGH: SensorDescription(
+                device_key=KEY_IMPEDANCE_HIGH,
+                device_class=ExtendedSensorDeviceClass.IMPEDANCE_HIGH,
+                native_unit_of_measurement=Units.OHM,
+            ),
+            KEY_PROFILE_ID: SensorDescription(
+                device_key=KEY_PROFILE_ID,
+                device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+                native_unit_of_measurement=None,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_IMPEDANCE_HIGH: SensorValue(
+                name="Impedance High",
+                device_key=KEY_IMPEDANCE_HIGH,
+                native_value=450.2,
+            ),
+            KEY_PROFILE_ID: SensorValue(
+                name="Profile ID",
+                device_key=KEY_PROFILE_ID,
+                native_value=1,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_STABILIZED: BinarySensorDescription(
+                device_key=KEY_STABILIZED,
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            ),
+        },
+        binary_entity_values={
+            KEY_STABILIZED: BinarySensorValue(
+                name="Stabilized",
+                device_key=KEY_STABILIZED,
+                native_value=True,
             ),
         },
     )
@@ -3684,6 +5825,50 @@ def test_Xiaomi_XMWS01XS_long_press():
             ),
         },
     )
+
+
+@pytest.mark.parametrize("product_id", [0x5968, 0x6E57])
+@pytest.mark.parametrize(
+    ("object_id", "event_type"),
+    [(0x4A0C, "press"), (0x4A0D, "double_press"), (0x4A0E, "long_press")],
+)
+@pytest.mark.parametrize(("button", "side"), [(0, "left"), (1, "right")])
+def test_Xiaomi_XMWS01XS_product_variants(
+    product_id, object_id, event_type, button, side
+):
+    """Decode synthetic encrypted MiBeacon V5 gestures for both product IDs."""
+    address = "02:00:00:00:00:01"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes(range(16))
+    counter = (object_id - 0x4A0C) * 2 + button + 1
+    header = struct.pack("<HHB", 0x5958, product_id, counter) + mac[::-1]
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    objects = struct.pack("<HBB", object_id, 1, button)
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    advertisement = bytes_to_service_info(payload, address=address)
+
+    device = XiaomiBluetoothDeviceData(bindkey=bindkey)
+    assert device.supported(advertisement)
+    assert device.device_id == product_id
+    assert device.device_type == "XMWS01XS"
+    assert device.bindkey_verified
+    assert device.encryption_scheme == EncryptionScheme.MIBEACON_4_5
+
+    update = device.update(advertisement)
+    assert update.devices[None].model == "XMWS01XS"
+    assert update.devices[None].manufacturer == "Xiaomi"
+    assert update.devices[None].name == "Switch (double button) 0001"
+    event_key = DeviceKey(key=f"button_{side}", device_id=None)
+    assert update.events == {
+        event_key: Event(
+            device_key=event_key,
+            name=f"Button {side.title()}",
+            event_type=event_type,
+            event_properties=None,
+        ),
+    }
 
 
 def test_can_create():
@@ -3830,6 +6015,369 @@ def test_Xiaomi_ES3_occupancy_off():
     )
 
 
+def test_Xiaomi_ES3_occupancy_close_range():
+    """Test Xiaomi parser for Linptech ES3 Occupancy close range."""
+    data_string = bytes.fromhex("5859fb50358a88a438c1a4a81736ed09000002f39e1b")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:A4:88:8A")
+    bindkey = "fb352ea2139ab095877a9e2ae600c912"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Human Presence Sensor 888A (ES3)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Human Presence Sensor 888A",
+                manufacturer="Linptech",
+                model="ES3",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_OCCUPANCY_CLOSE_RANGE: BinarySensorDescription(
+                device_key=KEY_BINARY_OCCUPANCY_CLOSE_RANGE,
+                device_class=BinarySensorDeviceClass.OCCUPANCY,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_OCCUPANCY_CLOSE_RANGE: BinarySensorValue(
+                device_key=KEY_BINARY_OCCUPANCY_CLOSE_RANGE,
+                name="Occupancy close range",
+                native_value=True,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_ES3_occupancy_close_range_off():
+    """Test Xiaomi parser for Linptech ES3 occupancy close range cleared."""
+    data_string = bytes.fromhex("5859fb50368a88a438c1a4448e6e420900007d86089d")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:A4:88:8A")
+    bindkey = "fb352ea2139ab095877a9e2ae600c912"
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Human Presence Sensor 888A (ES3)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Human Presence Sensor 888A",
+                manufacturer="Linptech",
+                model="ES3",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={
+            KEY_BINARY_OCCUPANCY_CLOSE_RANGE: BinarySensorDescription(
+                device_key=KEY_BINARY_OCCUPANCY_CLOSE_RANGE,
+                device_class=BinarySensorDeviceClass.OCCUPANCY,
+            ),
+        },
+        binary_entity_values={
+            KEY_BINARY_OCCUPANCY_CLOSE_RANGE: BinarySensorValue(
+                device_key=KEY_BINARY_OCCUPANCY_CLOSE_RANGE,
+                name="Occupancy close range",
+                native_value=False,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_KS1_double_press():
+    """Test Xiaomi parser for KS1 quadruple-button double press (left button)."""
+    bindkey = "8bdff7d0f70fa7f5c68f42157b5fd65b"
+    data_string = bytes.fromhex("5859613ab4e6fea138c1a45905b5b90900006b8211cd")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:A1:FE:E6")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Switch (quadruple button) FEE6 (KS1)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Switch (quadruple button) FEE6",
+                manufacturer="Xiaomi",
+                model="KS1",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={
+            KEY_EVENT_BUTTON_LEFT: Event(
+                device_key=KEY_EVENT_BUTTON_LEFT,
+                name="Button Left",
+                event_type="double_press",
+                event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_KS1_long_press():
+    """Test Xiaomi parser for KS1 quadruple-button long press (left button)."""
+    bindkey = "8bdff7d0f70fa7f5c68f42157b5fd65b"
+    data_string = bytes.fromhex("5859613ab4e6fea138c1a45a05b5b9090000b43ff116")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:A1:FE:E6")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Switch (quadruple button) FEE6 (KS1)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Switch (quadruple button) FEE6",
+                manufacturer="Xiaomi",
+                model="KS1",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={
+            KEY_EVENT_BUTTON_LEFT: Event(
+                device_key=KEY_EVENT_BUTTON_LEFT,
+                name="Button Left",
+                event_type="long_press",
+                event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_button_object_ignored_for_non_button_device():
+    """A non-button device carrying a stray button object fires no event.
+
+    Exercises the device-type guard in obj560d/obj560e: devices outside the
+    supported button models must ignore a 0x560d/0x560e object rather than emit
+    a button event. Here a LYWSDCGQ advert carries both objects; no event results.
+    """
+    bindkey = "8bdff7d0f70fa7f5c68f42157b5fd65b"
+    data_string = bytes.fromhex("5859aa01b4e6fea138c1a4ff47a4daba202c2f090000e761ffec")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:A1:FE:E6")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    update = device.update(advertisement)
+    assert update.events == {}
+
+
+@pytest.mark.parametrize(
+    ("objects", "counter", "event_type"),
+    [
+        (bytes.fromhex("0c560101"), 1, "press"),
+        (bytes.fromhex("0d560101"), 2, "double_press"),
+        (bytes.fromhex("0e560101"), 3, "long_press"),
+    ],
+)
+def test_Xiaomi_AFWXKG220000_button_events(
+    objects: bytes, counter: int, event_type: str
+) -> None:
+    """Test Xiaomi parser for LineHope AFWXKG220000 button events."""
+    bindkey = "00112233445566778899aabbccddeeff"
+    advertisement = fwkge2_encrypted_service_info(objects, counter=counter)
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Wireless Switch 9ABC (AFWXKG220000)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Wireless Switch 9ABC",
+                manufacturer="LineHope",
+                model="AFWXKG220000",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type=event_type,
+                event_properties=None,
+            ),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    ("objects", "counter", "event_type"),
+    [
+        (bytes.fromhex("0c560101"), 1, "press"),
+        (bytes.fromhex("0d560101"), 2, "double_press"),
+        (bytes.fromhex("0e560101"), 3, "long_press"),
+    ],
+)
+def test_Xiaomi_lemesh_remote_ts00_button_events(
+    objects: bytes, counter: int, event_type: str
+) -> None:
+    """Test Xiaomi parser for LeMesh lemesh.remote.ts00 button events."""
+    bindkey = "00112233445566778899aabbccddeeff"
+    advertisement = lemesh_remote_ts00_encrypted_service_info(objects, counter=counter)
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Wireless Switch 9ABD (lemesh.remote.ts00)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Wireless Switch 9ABD",
+                manufacturer="LeMesh",
+                model="lemesh.remote.ts00",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type=event_type,
+                event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_lemesh_remote_ts00_battery() -> None:
+    """Test Xiaomi parser for LeMesh lemesh.remote.ts00 battery report."""
+    bindkey = "00112233445566778899aabbccddeeff"
+    advertisement = lemesh_remote_ts00_encrypted_service_info(
+        bytes.fromhex("03500149"), counter=4
+    )
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Wireless Switch 9ABD (lemesh.remote.ts00)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Wireless Switch 9ABD",
+                manufacturer="LeMesh",
+                model="lemesh.remote.ts00",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+            KEY_BATTERY: SensorDescription(
+                device_key=KEY_BATTERY,
+                device_class=DeviceClass.BATTERY,
+                native_unit_of_measurement=Units.PERCENTAGE,
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+            KEY_BATTERY: SensorValue(
+                name="Battery", device_key=KEY_BATTERY, native_value=73
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={},
+    )
+
+
 def test_Xiaomi_KS2_button_press():
     """Test Xiaomi parser for Linptech KS2 button press."""
     bindkey = "8bdff7d0f70fa7f5c68f42157b5fd65b"
@@ -3871,6 +6419,96 @@ def test_Xiaomi_KS2_button_press():
                 device_key=KEY_EVENT_BUTTON,
                 name="Button",
                 event_type="press",
+                event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_KS2_double_press():
+    """Test Xiaomi parser for Linptech KS2 double button press."""
+    bindkey = "8bdff7d0f70fa7f5c68f42157b5fd65b"
+    data_string = bytes.fromhex("58590b52b4e6fea138c1a4318fa8090000ff75594b")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:A1:FE:E6")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Temperature/Humidity Sensor with Button FEE6 (KS2BB)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Temperature/Humidity Sensor with Button FEE6",
+                manufacturer="Linptech",
+                model="KS2BB",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type="double_press",
+                event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_KS2_long_press():
+    """Test Xiaomi parser for Linptech KS2 long button press."""
+    bindkey = "8bdff7d0f70fa7f5c68f42157b5fd65b"
+    data_string = bytes.fromhex("58590b52b4e6fea138c1a4328fa8090000856f02bf")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:A1:FE:E6")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Temperature/Humidity Sensor with Button FEE6 (KS2BB)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Temperature/Humidity Sensor with Button FEE6",
+                manufacturer="Linptech",
+                model="KS2BB",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type="long_press",
                 event_properties=None,
             ),
         },
@@ -3921,6 +6559,7 @@ def test_Xiaomi_KS2_temperature():
         binary_entity_values={},
         events={},
     )
+    assert device.sleepy_device
 
 
 def test_Xiaomi_KS2_humidity():
@@ -4863,3 +7502,286 @@ def test_Xiaomi_PS1BB_battery():
             ),
         },
     )
+
+
+def test_obj4a08_illuminance_is_little_endian():
+    """obj4a08 must decode the lux float as little-endian, host-independent.
+
+    The advert encodes illuminance as a little-endian IEEE-754 float. A native
+    `struct.unpack("f", ...)` byte-reverses the value on big-endian hosts,
+    yielding garbage lux readings. This locks in little-endian decoding so the
+    regression cannot reappear regardless of the host's byte order.
+    """
+    device = Mock()
+    # 228.0 lux packed little-endian (distinct from its big-endian layout).
+    obj4a08(struct.pack("<f", 228.0), device, "HS1BB(MI)")
+    (_, value), _ = device.update_predefined_sensor.call_args
+    assert value == 228.0
+
+
+def _assert_k9bb_1btn_event(data_string: bytes, event_type: str) -> None:
+    """Assert a K9BB-1BTN advert decodes to a single button event of the given type.
+
+    K9BB-1BTN (0x1C10) packs press/long_press/double_press into obj4e0c via the
+    press byte (1/8/15), unlike the two-button XMWXKG01YL which uses obj4e0c/d/e.
+    """
+    bindkey = "7202a2d4201bbf82ea5bb3705657c32a"
+    advertisement = bytes_to_service_info(data_string, address="18:C2:3C:24:37:05")
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Switch (single button) 3705 (K9BB-1BTN)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Switch (single button) 3705",
+                manufacturer="Xiaomi",
+                model="K9BB-1BTN",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type=event_type,
+                event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_K9BB_1BTN_press():
+    """Test Xiaomi parser for K9BB-1BTN single press (obj4e0c press byte 1)."""
+    _assert_k9bb_1btn_event(
+        bytes.fromhex("5859101c350537243cc218307188e7020000e451dce9"), "press"
+    )
+
+
+def test_Xiaomi_K9BB_1BTN_long_press():
+    """Test Xiaomi parser for K9BB-1BTN long press (obj4e0c press byte 8)."""
+    _assert_k9bb_1btn_event(
+        bytes.fromhex("5859101c350537243cc2183aaf340e030000ad839b0b"), "long_press"
+    )
+
+
+def test_Xiaomi_K9BB_1BTN_double_press():
+    """Test Xiaomi parser for K9BB-1BTN double press (obj4e0c press byte 15)."""
+    _assert_k9bb_1btn_event(
+        bytes.fromhex("5859101c350537243cc218747156700400004f1a7bda"), "double_press"
+    )
+
+
+def qjiang_sensor_ht_002_encrypted_service_info(
+    objects: bytes,
+    *,
+    counter: int,
+) -> BluetoothServiceInfo:
+    """Build a synthetic encrypted sensor_ht.002 MiBeacon v5 advertisement."""
+    address = "12:34:56:78:9A:BC"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes.fromhex(SAFE_BOX_BINDKEY)
+    frame_control = 0x5948  # MiBeacon v5, encrypted, MAC not included in the frame
+    header = (
+        frame_control.to_bytes(2, "little")
+        + (0x613D).to_bytes(2, "little")
+        + bytes([counter])
+    )
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    return bytes_to_service_info(payload, address=address)
+
+
+def test_qjiang_sensor_ht_002_temperature():
+    """Test the RSH/qjiang sensor_ht.002 (0x613D) temperature object."""
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    # obj4801: float32 temperature in degrees Celsius
+    advertisement = qjiang_sensor_ht_002_encrypted_service_info(
+        bytes.fromhex("014804") + struct.pack("<f", 27.4), counter=0x20
+    )
+    update = device.update(advertisement)
+    assert update.title == "Temperature/Humidity Sensor 9ABC (qjiang.sensor_ht.002)"
+    assert update.entity_values[KEY_TEMPERATURE].native_value == 27.4
+
+
+def test_qjiang_sensor_ht_002_humidity():
+    """Test the RSH/qjiang sensor_ht.002 (0x613D) humidity object."""
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    # obj4802: uint8 relative humidity in percent
+    advertisement = qjiang_sensor_ht_002_encrypted_service_info(
+        bytes.fromhex("0248010f"), counter=0x21
+    )
+    update = device.update(advertisement)
+    assert update.title == "Temperature/Humidity Sensor 9ABC (qjiang.sensor_ht.002)"
+    assert update.entity_values[KEY_HUMIDITY].native_value == 15
+
+
+def protap_t1_encrypted_service_info(
+    objects: bytes,
+    *,
+    counter: int,
+) -> BluetoothServiceInfo:
+    """Build a synthetic encrypted ProTap T1 MiBeacon v5 advertisement."""
+    address = "12:34:56:78:9A:BD"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes.fromhex(SAFE_BOX_BINDKEY)
+    frame_control = 0x5948  # MiBeacon v5, encrypted, MAC not included in the frame
+    header = (
+        frame_control.to_bytes(2, "little")
+        + (0x6C4F).to_bytes(2, "little")
+        + bytes([counter])
+    )
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    return bytes_to_service_info(payload, address=address)
+
+
+def test_protap_t1_temperature():
+    """Test the ProTap T1 (0x6C4F) temperature object."""
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    # obj4801: float32 temperature in degrees Celsius
+    advertisement = protap_t1_encrypted_service_info(
+        bytes.fromhex("014804") + struct.pack("<f", 27.4), counter=0x20
+    )
+    update = device.update(advertisement)
+    assert update.title == "Temperature/Humidity Sensor 9ABD (ptkj.sensor_ht.t1)"
+    assert update.devices[None].manufacturer == "ProTap"
+    assert update.entity_values[KEY_TEMPERATURE].native_value == 27.4
+
+
+def test_protap_t1_humidity():
+    """Test the ProTap T1 (0x6C4F) humidity object."""
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(SAFE_BOX_BINDKEY))
+    # obj4802: uint8 relative humidity in percent
+    advertisement = protap_t1_encrypted_service_info(
+        bytes.fromhex("02480137"), counter=0x21
+    )
+    update = device.update(advertisement)
+    assert update.title == "Temperature/Humidity Sensor 9ABD (ptkj.sensor_ht.t1)"
+    assert update.devices[None].manufacturer == "ProTap"
+    assert update.entity_values[KEY_HUMIDITY].native_value == 55
+
+
+MHO_H413_DEVICE = SensorDeviceInfo(
+    name="CO2 Monitor Lite 3456",
+    manufacturer="ZenMeasure",
+    model="MHO-H413",
+    hw_version=None,
+    sw_version="Xiaomi (MiBeacon V5 encrypted)",
+)
+
+
+@pytest.mark.parametrize(
+    ("objects", "key", "device_class", "unit", "name", "value"),
+    [
+        (
+            b"\x01\x4c\x04" + struct.pack("<f", 22.8),
+            "temperature",
+            DeviceClass.TEMPERATURE,
+            Units.TEMP_CELSIUS,
+            "Temperature",
+            22.8,
+        ),
+        (
+            b"\x08\x4c\x04" + struct.pack("<f", 54.0),
+            "humidity",
+            DeviceClass.HUMIDITY,
+            Units.PERCENTAGE,
+            "Humidity",
+            54.0,
+        ),
+        (
+            b"\x1d\x4c\x02" + struct.pack("<H", 951),
+            "carbon_dioxide",
+            DeviceClass.CO2,
+            Units.CONCENTRATION_PARTS_PER_MILLION,
+            "Carbon Dioxide",
+            951,
+        ),
+    ],
+)
+def test_Xiaomi_MHO_H413(
+    objects: bytes,
+    key: str,
+    device_class: DeviceClass,
+    unit: Units,
+    name: str,
+    value: float,
+) -> None:
+    """Test Xiaomi parser for MHO-H413 (ZenMeasure CO2 Monitor Lite)."""
+    bindkey = "00112233445566778899aabbccddeeff"
+    advertisement = mho_h413_encrypted_service_info(objects, counter=0x1D)
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="CO2 Monitor Lite 3456 (MHO-H413)",
+        devices={None: MHO_H413_DEVICE},
+        entity_descriptions={
+            DeviceKey(key=key, device_id=None): SensorDescription(
+                device_key=DeviceKey(key=key, device_id=None),
+                device_class=device_class,
+                native_unit_of_measurement=unit,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement=Units.SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+            ),
+        },
+        entity_values={
+            DeviceKey(key=key, device_id=None): SensorValue(
+                name=name,
+                device_key=DeviceKey(key=key, device_id=None),
+                native_value=value,
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
+
+
+def test_Xiaomi_MHO_H413_co2_wrong_length_ignored() -> None:
+    """A CO2 object that is not 2 bytes long is ignored."""
+    advertisement = mho_h413_encrypted_service_info(
+        b"\x1d\x4c\x03" + b"\xb7\x03\x00", counter=0x1E
+    )
+
+    device = XiaomiBluetoothDeviceData(
+        bindkey=bytes.fromhex("00112233445566778899aabbccddeeff")
+    )
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    update = device.update(advertisement)
+    assert DeviceKey(key="carbon_dioxide", device_id=None) not in update.entity_values
+
+
+def test_Xiaomi_MHO_H413_unencrypted_beacon() -> None:
+    """The MHO-H413 also sends header-only beacons (MAC + capability)."""
+    data_string = bytes.fromhex("3058df6b00563412" + "38c1a408")
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:12:34:56")
+
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(advertisement)
+    assert device.device_type == "MHO-H413"

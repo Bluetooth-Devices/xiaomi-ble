@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import datetime
 import logging
-import math
 import struct
 from typing import Any
 
@@ -39,7 +38,11 @@ from .const import (
     ExtendedBinarySensorDeviceClass,
     ExtendedSensorDeviceClass,
 )
-from .devices import DEVICE_TYPES, SLEEPY_DEVICE_MODELS
+from .devices import (
+    DEVICE_TYPES,
+    SCALE_MODELS_WITH_STABILIZED,
+    SLEEPY_DEVICE_MODELS,
+)
 from .events import EventDeviceKeys
 from .locks import BLE_LOCK_ACTION, BLE_LOCK_ERROR, BLE_LOCK_METHOD
 
@@ -136,7 +139,7 @@ def obj0006(
             result = "match_failed"
         elif match_byte == 0x02:
             result = "timeout"
-        elif match_byte == 0x033:
+        elif match_byte == 0x03:
             result = "low_quality_too_light_fuzzy"
         elif match_byte == 0x04:
             result = "insufficient_area"
@@ -156,14 +159,17 @@ def obj0006(
             device_class=ExtendedBinarySensorDeviceClass.FINGERPRINT,
             name="Fingerprint",
         )
-        # Update key_id sensor
-        device.update_sensor(
-            key=ExtendedSensorDeviceClass.KEY_ID,
-            name="Key id",
-            device_class=ExtendedSensorDeviceClass.KEY_ID,
-            native_value=key_type,
-            native_unit_of_measurement=None,
-        )
+        # Update key_id sensor. The safe box does not follow the spec for the
+        # key id here (e.g. 0100462000 for fingerprint 1), and the lock event
+        # (obj000b) that comes with it already sets the correct key id.
+        if device_type != "loock.safe.v1":
+            device.update_sensor(
+                key=ExtendedSensorDeviceClass.KEY_ID,
+                name="Key id",
+                device_class=ExtendedSensorDeviceClass.KEY_ID,
+                native_value=key_type,
+                native_unit_of_measurement=None,
+            )
         # Fire Fingerprint action event
         if result:
             device.fire_event(
@@ -209,6 +215,9 @@ def obj0007(
             device_class=ExtendedBinarySensorDeviceClass.PRY_THE_DOOR,
             name="Pry the door",
         )
+        if device_type == "loock.safe.v1":
+            # The safe never reports a lock action, it relocks when the door closes
+            device.update_predefined_binary_sensor(BinarySensorDeviceClass.LOCK, False)
     elif door_byte == 0x02:
         # timeout, not closed
         device.update_predefined_binary_sensor(BinarySensorDeviceClass.DOOR, True)
@@ -360,7 +369,7 @@ def obj000b(
                 key_type = "unknown operator"
             elif key_id == 0xDEADBEEF:
                 key_type = "invalid operator"
-            elif key_id <= 0x7FFFFFF:
+            elif key_id <= 0x7FFFFFFF:
                 # Bluetooth (up to 2147483647)
                 key_type = f"Bluetooth key {key_id}"
             else:
@@ -618,7 +627,7 @@ def obj1001(
             event_type=button_press_type,
             event_properties=None,
         )
-    elif device_type == "YLYK01YL-FANRC":
+    elif device_type == "YLYK01YL-FANCL":
         # Buttons: fan, light, wind_speed, wind_mode, brightness, color_temperature
         # Press types: press and long_press
         device.fire_event(
@@ -915,6 +924,10 @@ def obj100a(
 ) -> dict[str, Any]:
     """Battery"""
     batt = xobj[0]
+    if device_type == "loock.safe.v1":
+        # Not a coin cell, so the CR2032 voltage estimate below would be wrong
+        device.update_predefined_sensor(SensorLibrary.BATTERY__PERCENTAGE, batt)
+        return {}
     if device_type in ["LYWSDCGQ", "CGDK3"]:
         # Those devices have a single AAA 1.5V battery
         volt = 0.8 + (1.6 - 0.8) * (batt / 100)
@@ -961,6 +974,24 @@ def obj100e(
     return {}
 
 
+def obj100f(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """Door common attribute"""
+    # https://iot.mi.com/new/doc/accesses/direct-access/embedded-development/ble/object-definition#%E9%97%A8%E5%B1%9E%E6%80%A7
+    # 0x00 = door open, 0x01 = door closed, 0xFF = abnormal (ignored).
+    # Only enabled for the Mi Smart Safe Box (loock.safe.v1) so far, which
+    # repeats it about once a minute, so the door state survives a restart.
+    if device_type == "loock.safe.v1" and len(xobj) == 1 and xobj[0] in (0x00, 0x01):
+        device.update_predefined_binary_sensor(
+            BinarySensorDeviceClass.DOOR, xobj[0] == 0x00
+        )
+        if xobj[0] == 0x01:
+            # The safe never reports a lock action, it relocks when the door closes
+            device.update_predefined_binary_sensor(BinarySensorDeviceClass.LOCK, False)
+    return {}
+
+
 def obj101b(
     xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
 ) -> dict[str, Any]:
@@ -970,21 +1001,53 @@ def obj101b(
     return {}
 
 
+# MMC-T201 body temperature, as computed by the vendor app (MiaoMiaoCe "Meawow",
+# predictor MMC_Algorithm_xp with its default parameters). t1 is the skin-side
+# sensor, t2 the outer one; the difference estimates the heat lost to the outside.
+MMC_T201_A = 110.975
+MMC_T201_B = -4.86445
+MMC_T201_C = 0.07764
+MMC_T201_D = 0.454376
+MMC_T201_MAX_DELTA = 1.5
+# raw values from 0x7FF0 up are sensor error codes, not temperatures (the vendor
+# app ignores 0x7FF0 and 0x7FFF; 0x7FF2 is sent by the outer sensor off-body)
+MMC_T201_ERROR_FROM = 0x7FF0
+# The app only predicts above the vertex of the quadratic (about 31.33 °C)
+MMC_T201_PREDICT_FROM = -MMC_T201_B / (2 * MMC_T201_C)
+
+
+def mmc_t201_body_temperature(temp1: float, temp2: float) -> float:
+    """Body temperature from the MMC-T201 skin (temp1) and outer (temp2) sensors.
+
+    Same formula as the vendor app. The app additionally limits the rise to
+    0.3 °C per reading and the delta to 1.2 °C during the first five minutes;
+    those depend on earlier readings and are left out here.
+    """
+    if temp2 < 0.001 or temp1 < MMC_T201_PREDICT_FROM:
+        return temp1
+    delta = min(temp1 - temp2, MMC_T201_MAX_DELTA)
+    predicted = (
+        MMC_T201_A
+        + MMC_T201_B * temp1
+        + MMC_T201_C * temp1 * temp1
+        + MMC_T201_D * delta
+    )
+    return max(predicted, temp1)
+
+
 def obj2000(
     xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
 ) -> dict[str, Any]:
     """Body temperature"""
     if len(xobj) == 5:
         temp1, temp2, bat = TTB_STRUCT(xobj)
-        # Body temperature is calculated from the two measured temperatures.
-        # Formula is based on approximation based on values in the app in
-        # the range 36.5 - 37.8.
-        body_temp = (
-            3.71934 * pow(10, -11) * math.exp(0.69314 * temp1 / 100)
-            - (1.02801 * pow(10, -8) * math.exp(0.53871 * temp2 / 100))
-            + 36.413
-        )
-        device.update_predefined_sensor(SensorLibrary.TEMPERATURE__CELSIUS, body_temp)
+        if temp1 < MMC_T201_ERROR_FROM:
+            if temp2 >= MMC_T201_ERROR_FROM:
+                temp2 = 0  # no valid outer reading: skin temperature only
+            device.update_predefined_sensor(
+                SensorLibrary.TEMPERATURE__CELSIUS,
+                mmc_t201_body_temperature(temp1 / 100, temp2 / 100),
+            )
         device.update_predefined_sensor(SensorLibrary.BATTERY__PERCENTAGE, bat)
     return {}
 
@@ -1097,9 +1160,36 @@ def obj4806(
     xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
 ) -> dict[str, Any]:
     """Moisture"""
+    if len(xobj) != 1:
+        return {}
+    if device_type in (
+        "SJWS02LM",
+        "zhiee.flood.sj01",
+    ):
+        device.update_predefined_binary_sensor(
+            BinarySensorDeviceClass.MOISTURE,
+            xobj[0] > 0,
+            key="bottom_submersion",
+            name="Bottom submersion",
+        )
+        return {}
     device.update_predefined_binary_sensor(
         BinarySensorDeviceClass.MOISTURE, xobj[0] > 0
     )
+    return {}
+
+
+def obj487b(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """Top splash sensor state for Xiaomi Water Leak Sensor 2."""
+    if len(xobj) == 1 and device_type == "SJWS02LM":
+        device.update_predefined_binary_sensor(
+            BinarySensorDeviceClass.MOISTURE,
+            xobj[0] > 0,
+            key="top_splash",
+            name="Top splash",
+        )
     return {}
 
 
@@ -1109,6 +1199,20 @@ def obj4808(
     """Humidity"""
     humi = FLOAT_STRUCT(xobj)[0]
     device.update_predefined_sensor(SensorLibrary.HUMIDITY__PERCENTAGE, round(humi, 1))
+    return {}
+
+
+def obj480c(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """Door/Window state for zhiee.magnet.mc01 and similar devices."""
+    if len(xobj) != 1:
+        return {}
+    state = xobj[0]
+    if state == 0x00:
+        device.update_predefined_binary_sensor(BinarySensorDeviceClass.OPENING, True)
+    elif state == 0x01:
+        device.update_predefined_binary_sensor(BinarySensorDeviceClass.OPENING, False)
     return {}
 
 
@@ -1186,7 +1290,14 @@ def obj484e(
             BinarySensorDeviceClass.OCCUPANCY, xobj[0] == 1
         )
     else:
-        """Translate to: occupancy: bool: 0 - Clear, 1 - Detected"""
+        """
+        Translate to: occupancy: bool: 0 - Clear, 1 - Detected
+
+        For Linptech ES3, the value also indicates the distance used to detect
+        occupancy. The value of xobj[0] is an 8-bit bitmask, where the lowest
+        bit represents a distance of 0–0.75 m, and each subsequent bit represents
+        the next 0.75 m interval. The maximum detection distance is 6 m.
+        """
         device.update_predefined_binary_sensor(
             BinarySensorDeviceClass.OCCUPANCY, xobj[0] > 0
         )
@@ -1235,7 +1346,7 @@ def obj4a08(
     xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
 ) -> dict[str, Any]:
     """Motion detected with Illuminance in lux"""
-    (illum,) = struct.unpack("f", xobj)
+    (illum,) = struct.unpack("<f", xobj)
     device.update_predefined_binary_sensor(BinarySensorDeviceClass.MOTION, True)
     device.update_predefined_sensor(SensorLibrary.LIGHT__LIGHT_LUX, illum)
     return {}
@@ -1394,9 +1505,39 @@ def obj4a1a(
         device.update_predefined_binary_sensor(BinarySensorDeviceClass.OPENING, True)
         device.update_binary_sensor(
             key=ExtendedBinarySensorDeviceClass.DOOR_LEFT_OPEN,
-            native_value=False,
+            native_value=True,
             device_class=ExtendedBinarySensorDeviceClass.DOOR_LEFT_OPEN,
             name="Door left open",
+        )
+    return {}
+
+
+def obj4a68(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """Water alarm/clear event for Xiaomi Water Leak Sensor 2.
+
+    The device does not always include its persistent 0x4806/0x487B state in
+    the same advertisement, so these transition events also reconcile the two
+    binary sensor values.
+    """
+    if len(xobj) != 1 or device_type != "SJWS02LM":
+        return {}
+
+    event_type = xobj[0]
+    if event_type in (0, 1):
+        device.update_predefined_binary_sensor(
+            BinarySensorDeviceClass.MOISTURE,
+            event_type == 0,
+            key="bottom_submersion",
+            name="Bottom submersion",
+        )
+    elif event_type in (2, 3):
+        device.update_predefined_binary_sensor(
+            BinarySensorDeviceClass.MOISTURE,
+            event_type == 2,
+            key="top_splash",
+            name="Top splash",
         )
     return {}
 
@@ -1447,6 +1588,18 @@ def obj4c14(
     """Mode"""
     mode = xobj[0]
     return {"mode": mode}
+
+
+def obj4c1d(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """CO2"""
+    if len(xobj) == 2:
+        (co2,) = struct.unpack("<H", xobj)
+        device.update_predefined_sensor(
+            SensorLibrary.CO2__CONCENTRATION_PARTS_PER_MILLION, co2
+        )
+    return {}
 
 
 def obj4e01(
@@ -1615,13 +1768,10 @@ def obj5003(
     return {}
 
 
-def obj5413(
-    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+def _update_occupancy_close_range(
+    xobj: bytes, device: XiaomiBluetoothDeviceData
 ) -> dict[str, Any]:
-    """Customized Property"""
-    """ES5BB customized-property-2 same as occupancy-status"""
-    if device_type not in ["ES5BB"]:
-        return {}
+    """Shared close-range occupancy binary sensor (0 - clear, >0 - detected)"""
     device.update_binary_sensor(
         key=BinarySensorDeviceClass.OCCUPANCY + "_close_range",
         native_value=xobj[0] > 0,
@@ -1629,6 +1779,26 @@ def obj5413(
         name="Occupancy close range",
     )
     return {}
+
+
+def obj5412(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """ES3 custom property: occupancy within the user-configured close-range
+    distance (0 - clear, >0 - detected)"""
+    if device_type != "ES3":
+        return {}
+    return _update_occupancy_close_range(xobj, device)
+
+
+def obj5413(
+    xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
+) -> dict[str, Any]:
+    """Customized Property"""
+    """ES5BB customized-property-2 same as occupancy-status"""
+    if device_type != "ES5BB":
+        return {}
+    return _update_occupancy_close_range(xobj, device)
 
 
 def obj5414(
@@ -1666,9 +1836,15 @@ def obj560c(
     xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
 ) -> dict[str, Any]:
     """Button press"""
-    if device_type not in ["KS1", "KS1BP", "KS2BB"]:
+    if device_type not in [
+        "KS1",
+        "KS1BP",
+        "KS2BB",
+        "AFWXKG220000",
+        "lemesh.remote.ts00",
+    ]:
         return {}
-    if device_type == "KS2BB":
+    if device_type in ["KS2BB", "AFWXKG220000", "lemesh.remote.ts00"]:
         button_key = EventDeviceKeys.BUTTON
     else:
         button = xobj[0]
@@ -1691,7 +1867,20 @@ def obj560d(
     xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
 ) -> dict[str, Any]:
     """Double button press"""
-    if device_type not in ["KS1", "KS1BP"]:
+    if device_type not in [
+        "KS1",
+        "KS1BP",
+        "KS2BB",
+        "AFWXKG220000",
+        "lemesh.remote.ts00",
+    ]:
+        return {}
+    if device_type in ["KS2BB", "AFWXKG220000", "lemesh.remote.ts00"]:
+        device.fire_event(
+            key=EventDeviceKeys.BUTTON,
+            event_type="double_press",
+            event_properties=None,
+        )
         return {}
     button = xobj[0]
     if button_name := QUAD_BUTTON_TO_NAME[button]:
@@ -1707,7 +1896,20 @@ def obj560e(
     xobj: bytes, device: XiaomiBluetoothDeviceData, device_type: str
 ) -> dict[str, Any]:
     """Long button press"""
-    if device_type not in ["KS1", "KS1BP"]:
+    if device_type not in [
+        "KS1",
+        "KS1BP",
+        "KS2BB",
+        "AFWXKG220000",
+        "lemesh.remote.ts00",
+    ]:
+        return {}
+    if device_type in ["KS2BB", "AFWXKG220000", "lemesh.remote.ts00"]:
+        device.fire_event(
+            key=EventDeviceKeys.BUTTON,
+            event_type="long_press",
+            event_properties=None,
+        )
         return {}
     button = xobj[0]
     if button_name := QUAD_BUTTON_TO_NAME[button]:
@@ -1736,6 +1938,14 @@ def obj4e16(
 
     weight_kg = data / 100.0
     device.update_predefined_sensor(SensorLibrary.MASS__MASS_KILOGRAMS, weight_kg)
+    # The S200 only broadcasts this object once the weight is final.
+    # It is reset to False by the following idle (no-object) advertisement.
+    device.update_binary_sensor(
+        key=ExtendedBinarySensorDeviceClass.STABILIZED,
+        name="Stabilized",
+        device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+        native_value=True,
+    )
     device.update_sensor(
         key=ExtendedSensorDeviceClass.PROFILE_ID,
         name="Profile ID",
@@ -1784,11 +1994,31 @@ def obj6e16(
 ) -> dict[str, Any]:
     """Body Composition Scale S400"""
     profile_id, data, _ = struct.unpack("<BII", xobj)
-    if not data:
-        return {}
     mass = data & 0x7FF
     heart_rate = (data >> 11) & 0x7F
     impedance = data >> 18
+    if mass == 0x7FF:
+        # S400 Pro (MJTZC03YM) marks "no weight" with all mass bits set
+        mass = 0
+
+    device.update_sensor(
+        key=ExtendedSensorDeviceClass.PROFILE_ID,
+        name="Profile ID",
+        device_class=ExtendedSensorDeviceClass.PROFILE_ID,
+        native_unit_of_measurement=None,
+        native_value=profile_id,
+    )
+
+    if mass == 0 and heart_rate == 0 and impedance == 0:
+        # Person stepped off the scale → reset
+        device.update_binary_sensor(
+            key=ExtendedBinarySensorDeviceClass.STABILIZED,
+            name="Stabilized",
+            device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            native_value=False,
+        )
+        return {}
+
     if mass != 0:
         device.update_predefined_sensor(SensorLibrary.MASS__MASS_KILOGRAMS, mass / 10)
     if 0 < heart_rate < 127:
@@ -1799,26 +2029,46 @@ def obj6e16(
             native_unit_of_measurement="bpm",
             native_value=heart_rate + 50,
         )
-    if impedance != 0:
-        if mass != 0:
-            device.update_predefined_sensor(
-                SensorLibrary.IMPEDANCE__OHM, impedance / 10
-            )
-        else:
-            device.update_sensor(
-                key=ExtendedSensorDeviceClass.IMPEDANCE_LOW,
-                name="Impedance Low",
-                device_class=ExtendedSensorDeviceClass.IMPEDANCE_LOW,
-                native_unit_of_measurement=Units.OHM,
-                native_value=impedance / 10,
-            )
-    device.update_sensor(
-        key=ExtendedSensorDeviceClass.PROFILE_ID,
-        name="Profile ID",
-        device_class=ExtendedSensorDeviceClass.PROFILE_ID,
-        native_unit_of_measurement=None,
-        native_value=profile_id,
-    )
+
+    if mass == 0 and heart_rate == 0:
+        # Last packet → high frequency 250 kHz → impedance_high → stabilized
+        device.update_sensor(
+            key=ExtendedSensorDeviceClass.IMPEDANCE_HIGH,
+            name="Impedance High",
+            device_class=ExtendedSensorDeviceClass.IMPEDANCE_HIGH,
+            native_unit_of_measurement=Units.OHM,
+            native_value=impedance / 10,
+        )
+        device.update_binary_sensor(
+            key=ExtendedBinarySensorDeviceClass.STABILIZED,
+            name="Stabilized",
+            device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            native_value=True,
+        )
+    elif impedance != 0:
+        # Packet with weight → low frequency 50 kHz → impedance_low
+        device.update_sensor(
+            key=ExtendedSensorDeviceClass.IMPEDANCE_LOW,
+            name="Impedance Low",
+            device_class=ExtendedSensorDeviceClass.IMPEDANCE_LOW,
+            native_unit_of_measurement=Units.OHM,
+            native_value=impedance / 10,
+        )
+        device.update_binary_sensor(
+            key=ExtendedBinarySensorDeviceClass.STABILIZED,
+            name="Stabilized",
+            device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            native_value=False,
+        )
+    else:
+        # Packet with weight only → with socks → stabilized
+        device.update_binary_sensor(
+            key=ExtendedBinarySensorDeviceClass.STABILIZED,
+            name="Stabilized",
+            device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+            native_value=True,
+        )
+
     return {}
 
 
@@ -1851,6 +2101,7 @@ xiaomi_dataobject_dict = {
     0x100A: obj100a,
     0x100D: obj100d,
     0x100E: obj100e,
+    0x100F: obj100f,
     0x101B: obj101b,
     0x2000: obj2000,
     0x3003: obj3003,
@@ -1861,6 +2112,7 @@ xiaomi_dataobject_dict = {
     0x4805: obj4805,
     0x4806: obj4806,
     0x4808: obj4808,
+    0x480C: obj480c,
     0x4818: obj4818,
     0x483C: obj483c,
     0x483D: obj483d,
@@ -1868,6 +2120,7 @@ xiaomi_dataobject_dict = {
     0x484E: obj484e,
     0x4851: obj4851,
     0x4852: obj4852,
+    0x487B: obj487b,
     0x4A01: obj4a01,
     0x4A08: obj4a08,
     0x4A0C: obj4a0c,
@@ -1877,11 +2130,13 @@ xiaomi_dataobject_dict = {
     0x4A12: obj4a12,
     0x4A13: obj4a13,
     0x4A1A: obj4a1a,
+    0x4A68: obj4a68,
     0x4C01: obj4c01,
     0x4C02: obj4c02,
     0x4C03: obj4c03,
     0x4C08: obj4c08,
     0x4C14: obj4c14,
+    0x4C1D: obj4c1d,
     0x4E01: obj4e01,
     0x4E16: obj4e16,
     0x4E1C: obj4e1c,
@@ -1889,6 +2144,7 @@ xiaomi_dataobject_dict = {
     0x4E0D: obj4e0d,
     0x4E0E: obj4e0e,
     0x5003: obj5003,
+    0x5412: obj5412,
     0x5413: obj5413,
     0x5414: obj5414,
     0x5422: obj5422,
@@ -2084,11 +2340,16 @@ class XiaomiBluetoothDeviceData(BluetoothData):
             device = DEVICE_TYPES[device_id]
         except KeyError:
             _LOGGER.info(
-                "BLE ADV from UNKNOWN Xiaomi device: MAC: %s, ADV: %s",
-                source_mac,
+                "BLE ADV from UNKNOWN Xiaomi device: MAC: %s, product_id: %s, ADV: %s",
+                to_mac(source_mac),
+                hex(device_id),
                 data.hex(),
             )
-            _LOGGER.debug("Unknown Xiaomi device found. Data: %s", data.hex())
+            _LOGGER.debug(
+                "Unknown Xiaomi device found. product_id: %s, Data: %s",
+                hex(device_id),
+                data.hex(),
+            )
             return False
 
         device_type = device.model
@@ -2150,6 +2411,14 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         if frctrl_object_include == 0:
             # data does not contain Object
             _LOGGER.debug("Advertisement doesn't contain payload, adv: %s", data.hex())
+            # Scale idle packet (S200/S400) — reset stabilized
+            if device_type in SCALE_MODELS_WITH_STABILIZED:
+                self.update_binary_sensor(
+                    key=ExtendedBinarySensorDeviceClass.STABILIZED,
+                    name="Stabilized",
+                    device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+                    native_value=False,
+                )
             return False
 
         self.pending = False
@@ -2215,7 +2484,23 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                 ):
                     resfunc = xiaomi_dataobject_dict.get(obj_typecode, None)
                     if resfunc:
-                        self.unhandled.update(resfunc(dobject, self, device_type))
+                        try:
+                            self.unhandled.update(resfunc(dobject, self, device_type))
+                        except (IndexError, struct.error, ValueError) as err:
+                            # A single malformed or truncated object must not
+                            # abort parsing of the whole packet. This happens
+                            # with corrupted frames or adverts from non-Xiaomi
+                            # devices that reuse a registered product_id and
+                            # carry an object whose declared length does not
+                            # match what the decoder expects. Skip it and let
+                            # any remaining objects in the payload parse.
+                            _LOGGER.debug(
+                                "%s, skipping malformed object 0x%x (data %s): %s",
+                                sinfo,
+                                obj_typecode,
+                                dobject.hex(),
+                                err,
+                            )
                     else:
                         _LOGGER.info(
                             "%s, UNKNOWN dataobject in payload! Adv: %s",
@@ -2251,6 +2536,15 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         mass_stabilized = bool(int(control_byte & (1 << 5)))
         mass_removed = bool(int(control_byte & (1 << 7)))
 
+        # Reset stabilization state when scale is empty / user steps off
+        if mass == 0:
+            self.update_binary_sensor(
+                key=ExtendedBinarySensorDeviceClass.STABILIZED,
+                name="Stabilized",
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+                native_value=False,
+            )
+
         if mass_in_kilograms:
             # sensor advertises kg * 200
             mass /= 200
@@ -2264,8 +2558,25 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         self.update_predefined_sensor(
             SensorLibrary.MASS_NON_STABILIZED__MASS_KILOGRAMS, mass
         )
-        if mass_stabilized and not mass_removed:
+
+        # Handling stabilization sensor based on weight status
+        if mass_stabilized and not mass_removed and mass > 0:
             self.update_predefined_sensor(SensorLibrary.MASS__MASS_KILOGRAMS, mass)
+            self.update_binary_sensor(
+                key=ExtendedBinarySensorDeviceClass.STABILIZED,
+                name="Stabilized",
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+                native_value=True,
+            )
+        else:
+            # Scale is measuring / not stabilized yet
+            if mass > 0:
+                self.update_binary_sensor(
+                    key=ExtendedBinarySensorDeviceClass.STABILIZED,
+                    name="Stabilized",
+                    device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+                    native_value=False,
+                )
 
         return True
 
@@ -2300,6 +2611,15 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         mass_removed = bool(int(control_flags[8]))
         impedance_stabilized = bool(int(control_flags[14]))
 
+        # Reset stabilization state when scale is empty / user steps off
+        if mass == 0:
+            self.update_binary_sensor(
+                key=ExtendedBinarySensorDeviceClass.STABILIZED,
+                name="Stabilized",
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+                native_value=False,
+            )
+
         if mass_in_kilograms:
             # sensor advertises kg * 200
             mass /= 200
@@ -2313,10 +2633,28 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         self.update_predefined_sensor(
             SensorLibrary.MASS_NON_STABILIZED__MASS_KILOGRAMS, mass
         )
-        if mass_stabilized and not mass_removed:
+
+        # Handling stabilization sensor based on weight status
+        if mass_stabilized and not mass_removed and mass > 0:
             self.update_predefined_sensor(SensorLibrary.MASS__MASS_KILOGRAMS, mass)
             if impedance_stabilized:
                 self.update_predefined_sensor(SensorLibrary.IMPEDANCE__OHM, impedance)
+
+            self.update_binary_sensor(
+                key=ExtendedBinarySensorDeviceClass.STABILIZED,
+                name="Stabilized",
+                device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+                native_value=True,
+            )
+        else:
+            # Scale is measuring / not stabilized yet
+            if mass > 0:
+                self.update_binary_sensor(
+                    key=ExtendedBinarySensorDeviceClass.STABILIZED,
+                    name="Stabilized",
+                    device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
+                    native_value=False,
+                )
 
         return True
 
