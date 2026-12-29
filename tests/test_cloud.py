@@ -125,19 +125,22 @@ def test_login_step_1_failure(status: int, body: str, message: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "message"),
+    ("status", "cookie", "message"),
     [
-        pytest.param(200, "Unable to get service token", id="missing-cookie"),
-        pytest.param(429, "rate limit exceeded", id="rate-limited"),
-        pytest.param(503, "HTTP 503", id="server-error"),
+        pytest.param(200, "", "Unable to get service token", id="missing-cookie"),
+        pytest.param(
+            200, "serviceToken=", "Unable to get service token", id="empty-cookie"
+        ),
+        pytest.param(429, "", "rate limit exceeded", id="rate-limited"),
+        pytest.param(503, "", "HTTP 503", id="server-error"),
     ],
 )
 def test_login_token_exchange_failure(
-    token_exchange_session: Mock, status: int, message: str
+    token_exchange_session: Mock, status: int, cookie: str, message: str
 ) -> None:
     token_exchange_session.get.side_effect = [
         Mock(status=200, text=AsyncMock(return_value='{"_sign": "sign"}')),
-        Mock(status=status, cookies=SimpleCookie()),
+        Mock(status=status, cookies=SimpleCookie(cookie)),
     ]
     connector = XiaomiCloudConnector("account", "password", token_exchange_session)
 

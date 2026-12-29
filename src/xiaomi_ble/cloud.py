@@ -195,7 +195,7 @@ class XiaomiCloudConnector:
         )
         self._raise_for_login_status(response.status)
         token = response.cookies.get("serviceToken")
-        if token is None:
+        if token is None or not token.value:
             raise XiaomiCloudException("Unable to get service token.")
         self._serviceToken = token.value
 
