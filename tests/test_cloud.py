@@ -41,6 +41,12 @@ from xiaomi_ble.cloud import (
             200,
             '{"code": 99999}',
             XiaomiCloudException,
+            r"Unexpected Xiaomi login response \(code 99999\)",
+        ),
+        (
+            200,
+            '{"code": "unrecognized"}',
+            XiaomiCloudException,
             "Unexpected Xiaomi login response",
         ),
         (200, "[]", XiaomiCloudException, "Invalid Xiaomi login response"),
@@ -70,7 +76,8 @@ def test_login_failure(
     session.get.assert_awaited_once()
 
 
-def test_login_success() -> None:
+@pytest.fixture
+def token_exchange_session() -> Mock:
     session = Mock(spec=ClientSession, get=AsyncMock(), post=AsyncMock())
     session.get.side_effect = [
         Mock(status=200, text=AsyncMock(return_value='{"_sign": "sign"}')),
@@ -85,8 +92,44 @@ def test_login_success() -> None:
             )
         ),
     )
-    connector = XiaomiCloudConnector("account", "password", session)
+    return session
+
+
+def test_login_success(token_exchange_session: Mock) -> None:
+    connector = XiaomiCloudConnector("account", "password", token_exchange_session)
 
     assert asyncio.run(connector.login()) is True
     assert connector.userId == "123"
-    assert session.get.await_count == 2
+    assert token_exchange_session.get.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "message"),
+    [
+        (429, "", "rate limit exceeded"),
+        (503, "", "HTTP 503"),
+        (200, "<html>", "Invalid Xiaomi login response"),
+        (200, "[]", "Invalid Xiaomi login response"),
+        (200, "{}", "Missing sign in Xiaomi login response"),
+    ],
+)
+def test_login_step_1_failure(status: int, body: str, message: str) -> None:
+    session = Mock(spec=ClientSession, get=AsyncMock(), post=AsyncMock())
+    session.get.return_value = Mock(status=status, text=AsyncMock(return_value=body))
+    connector = XiaomiCloudConnector("account", "password", session)
+
+    with pytest.raises(XiaomiCloudException, match=message):
+        asyncio.run(connector.login())
+
+    session.post.assert_not_awaited()
+
+
+def test_login_missing_service_token(token_exchange_session: Mock) -> None:
+    token_exchange_session.get.side_effect = [
+        Mock(status=200, text=AsyncMock(return_value='{"_sign": "sign"}')),
+        Mock(status=200, cookies=SimpleCookie()),
+    ]
+    connector = XiaomiCloudConnector("account", "password", token_exchange_session)
+
+    with pytest.raises(XiaomiCloudException, match="Unable to get service token"):
+        asyncio.run(connector.login())

@@ -104,19 +104,18 @@ class XiaomiCloudConnector:
         self._code: str | None = None
         self._serviceToken: str | None = None
 
-    async def _login_step_1(self) -> bool:
+    async def _login_step_1(self) -> None:
         headers = {
             "User-Agent": self._agent,
             "Content-Type": "application/x-www-form-urlencoded",
         }
         cookies = {**self._cookies, "userId": self._username}
         response = await self._session.get(LOGIN_URL, headers=headers, cookies=cookies)
-        valid = response.status == 200 and "_sign" in self.to_json(
-            await response.text()
-        )
-        if valid:
-            self._sign = self.to_json(await response.text())["_sign"]
-        return valid
+        body = await self._read_login_response(response)
+        sign = body.get("_sign")
+        if not isinstance(sign, str) or not sign:
+            raise XiaomiCloudException("Missing sign in Xiaomi login response.")
+        self._sign = sign
 
     async def _login_step_2(self) -> None:
         url = LOGIN_URL2
@@ -136,17 +135,7 @@ class XiaomiCloudConnector:
         response = await self._session.post(
             url, headers=headers, params=fields, cookies=self._cookies
         )
-        if response.status == 429:
-            raise XiaomiCloudException("Xiaomi login rate limit exceeded.")
-        if response.status != 200:
-            raise XiaomiCloudException(f"Xiaomi login returned HTTP {response.status}.")
-
-        try:
-            json_resp = self.to_json(await response.text())
-        except orjson.JSONDecodeError as err:
-            raise XiaomiCloudException("Invalid Xiaomi login response.") from err
-        if not isinstance(json_resp, dict):
-            raise XiaomiCloudException("Invalid Xiaomi login response.")
+        json_resp = await self._read_login_response(response)
 
         ssecurity = json_resp.get("ssecurity")
         if isinstance(ssecurity, str) and len(ssecurity) > 4:
@@ -167,9 +156,30 @@ class XiaomiCloudConnector:
             )
         if json_resp.get("captchaUrl"):
             raise XiaomiCloudCaptchaRequiredException("CAPTCHA verification required.")
-        if json_resp.get("code") == 70016:
+        code = json_resp.get("code")
+        if code == 70016:
             raise XiaomiCloudInvalidPasswordException("Invalid password.")
+        if type(code) is int:
+            raise XiaomiCloudException(
+                f"Unexpected Xiaomi login response (code {code})."
+            )
         raise XiaomiCloudException("Unexpected Xiaomi login response.")
+
+    async def _read_login_response(
+        self, response: aiohttp.ClientResponse
+    ) -> dict[str, Any]:
+        if response.status == 429:
+            raise XiaomiCloudException("Xiaomi login rate limit exceeded.")
+        if response.status != 200:
+            raise XiaomiCloudException(f"Xiaomi login returned HTTP {response.status}.")
+
+        try:
+            json_resp = self.to_json(await response.text())
+        except orjson.JSONDecodeError as err:
+            raise XiaomiCloudException("Invalid Xiaomi login response.") from err
+        if not isinstance(json_resp, dict):
+            raise XiaomiCloudException("Invalid Xiaomi login response.")
+        return json_resp
 
     async def _login_step_3(self) -> bool:
         headers = {
@@ -179,17 +189,20 @@ class XiaomiCloudConnector:
         response = await self._session.get(
             self._location, headers=headers, cookies=self._cookies
         )
-        if response.status == 200:
-            self._serviceToken = response.cookies.get("serviceToken").value
-        return response.status == 200
+        if response.status != 200:
+            return False
+        token = response.cookies.get("serviceToken")
+        if token is None:
+            return False
+        self._serviceToken = token.value
+        return True
 
     async def login(self) -> bool:
         self._cookies = {
             "sdkVersion": "accountsdk-18.8.15",
             "deviceId": self._device_id,
         }
-        if not await self._login_step_1():
-            raise XiaomiCloudInvalidUsernameException("Invalid username.")
+        await self._login_step_1()
 
         await self._login_step_2()
 
