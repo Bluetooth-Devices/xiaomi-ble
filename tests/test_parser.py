@@ -177,6 +177,30 @@ def fwkge2_encrypted_service_info(
     return bytes_to_service_info(payload, address=address)
 
 
+def lemesh_remote_ts00_encrypted_service_info(
+    objects: bytes,
+    *,
+    counter: int,
+) -> BluetoothServiceInfo:
+    """Build a synthetic encrypted lemesh.remote.ts00 MiBeacon v5 advertisement."""
+    address = "12:34:56:78:9A:BD"
+    mac = bytes.fromhex(address.replace(":", ""))
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+    frame_control = 0x5958
+    product_id = 0x5149
+    header = (
+        frame_control.to_bytes(2, "little")
+        + product_id.to_bytes(2, "little")
+        + bytes([counter])
+        + mac[::-1]
+    )
+    extended_counter = bytes([counter, 0, 0])
+    nonce = mac[::-1] + header[2:5] + extended_counter
+    encrypted = AESCCM(bindkey, tag_length=4).encrypt(nonce, objects, b"\x11")
+    payload = header + encrypted[:-4] + extended_counter + encrypted[-4:]
+    return bytes_to_service_info(payload, address=address)
+
+
 def mho_h413_encrypted_service_info(
     objects: bytes,
     *,
@@ -6248,6 +6272,109 @@ def test_Xiaomi_AFWXKG220000_button_events(
                 event_properties=None,
             ),
         },
+    )
+
+
+@pytest.mark.parametrize(
+    ("objects", "counter", "event_type"),
+    [
+        (bytes.fromhex("0c560101"), 1, "press"),
+        (bytes.fromhex("0d560101"), 2, "double_press"),
+        (bytes.fromhex("0e560101"), 3, "long_press"),
+    ],
+)
+def test_Xiaomi_lemesh_remote_ts00_button_events(
+    objects: bytes, counter: int, event_type: str
+) -> None:
+    """Test Xiaomi parser for LeMesh lemesh.remote.ts00 button events."""
+    bindkey = "00112233445566778899aabbccddeeff"
+    advertisement = lemesh_remote_ts00_encrypted_service_info(objects, counter=counter)
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Wireless Switch 9ABD (lemesh.remote.ts00)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Wireless Switch 9ABD",
+                manufacturer="LeMesh",
+                model="lemesh.remote.ts00",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={
+            KEY_EVENT_BUTTON: Event(
+                device_key=KEY_EVENT_BUTTON,
+                name="Button",
+                event_type=event_type,
+                event_properties=None,
+            ),
+        },
+    )
+
+
+def test_Xiaomi_lemesh_remote_ts00_battery() -> None:
+    """Test Xiaomi parser for LeMesh lemesh.remote.ts00 battery report."""
+    bindkey = "00112233445566778899aabbccddeeff"
+    advertisement = lemesh_remote_ts00_encrypted_service_info(
+        bytes.fromhex("03500149"), counter=4
+    )
+
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.sleepy_device
+    assert device.update(advertisement) == SensorUpdate(
+        title="Wireless Switch 9ABD (lemesh.remote.ts00)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Wireless Switch 9ABD",
+                manufacturer="LeMesh",
+                model="lemesh.remote.ts00",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+            KEY_BATTERY: SensorDescription(
+                device_key=KEY_BATTERY,
+                device_class=DeviceClass.BATTERY,
+                native_unit_of_measurement=Units.PERCENTAGE,
+            ),
+        },
+        entity_values={
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+            KEY_BATTERY: SensorValue(
+                name="Battery", device_key=KEY_BATTERY, native_value=73
+            ),
+        },
+        binary_entity_descriptions={},
+        binary_entity_values={},
+        events={},
     )
 
 
