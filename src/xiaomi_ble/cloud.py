@@ -68,6 +68,10 @@ class XiaomiCloudInvalidPasswordException(XiaomiCloudInvalidAuthenticationExcept
     """Raised when an invalid password is provided."""
 
 
+class XiaomiCloudCaptchaRequiredException(XiaomiCloudInvalidAuthenticationException):
+    """Raised when CAPTCHA verification is required."""
+
+
 class XiaomiCloudTwoFactorAuthenticationException(
     XiaomiCloudInvalidAuthenticationException
 ):
@@ -114,7 +118,7 @@ class XiaomiCloudConnector:
             self._sign = self.to_json(await response.text())["_sign"]
         return valid
 
-    async def _login_step_2(self) -> bool:
+    async def _login_step_2(self) -> None:
         url = LOGIN_URL2
         headers = {
             "User-Agent": self._agent,
@@ -132,22 +136,40 @@ class XiaomiCloudConnector:
         response = await self._session.post(
             url, headers=headers, params=fields, cookies=self._cookies
         )
-        valid = response is not None and response.status == 200
-        if valid:
+        if response.status == 429:
+            raise XiaomiCloudException("Xiaomi login rate limit exceeded.")
+        if response.status != 200:
+            raise XiaomiCloudException(f"Xiaomi login returned HTTP {response.status}.")
+
+        try:
             json_resp = self.to_json(await response.text())
-            valid = "ssecurity" in json_resp and len(str(json_resp["ssecurity"])) > 4
-            if valid:
-                self._ssecurity = json_resp["ssecurity"]
+        except orjson.JSONDecodeError as err:
+            raise XiaomiCloudException("Invalid Xiaomi login response.") from err
+        if not isinstance(json_resp, dict):
+            raise XiaomiCloudException("Invalid Xiaomi login response.")
+
+        ssecurity = json_resp.get("ssecurity")
+        if isinstance(ssecurity, str) and len(ssecurity) > 4:
+            try:
                 self.userId = json_resp["userId"]
                 self._cUserId = json_resp["cUserId"]
                 self._passToken = json_resp["passToken"]
                 self._location = json_resp["location"]
                 self._code = json_resp["code"]
-            elif "notificationUrl" in json_resp:
-                raise XiaomiCloudTwoFactorAuthenticationException(
-                    "Two factor authentication required.", json_resp["notificationUrl"]
-                )
-        return valid
+            except KeyError as err:
+                raise XiaomiCloudException("Incomplete Xiaomi login response.") from err
+            self._ssecurity = ssecurity
+            return
+
+        if notification_url := json_resp.get("notificationUrl"):
+            raise XiaomiCloudTwoFactorAuthenticationException(
+                "Two factor authentication required.", notification_url
+            )
+        if json_resp.get("captchaUrl"):
+            raise XiaomiCloudCaptchaRequiredException("CAPTCHA verification required.")
+        if json_resp.get("code") == 70016:
+            raise XiaomiCloudInvalidPasswordException("Invalid password.")
+        raise XiaomiCloudException("Unexpected Xiaomi login response.")
 
     async def _login_step_3(self) -> bool:
         headers = {
@@ -169,8 +191,7 @@ class XiaomiCloudConnector:
         if not await self._login_step_1():
             raise XiaomiCloudInvalidUsernameException("Invalid username.")
 
-        if not await self._login_step_2():
-            raise XiaomiCloudInvalidPasswordException("Invalid password.")
+        await self._login_step_2()
 
         if not await self._login_step_3():
             raise XiaomiCloudException("Unable to get service token.")
