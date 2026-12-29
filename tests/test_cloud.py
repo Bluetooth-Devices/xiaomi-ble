@@ -17,7 +17,12 @@ from xiaomi_ble.cloud import (
 @pytest.mark.parametrize(
     ("status", "body", "error", "message"),
     [
-        (200, '{"code": 70016}', XiaomiCloudInvalidPasswordException, "Invalid password"),
+        (
+            200,
+            '{"code": 70016}',
+            XiaomiCloudInvalidPasswordException,
+            "Invalid password",
+        ),
         (
             200,
             '{"code": 70016, "captchaUrl": "/pass/captcha"}',
@@ -32,7 +37,12 @@ from xiaomi_ble.cloud import (
         ),
         (429, "", XiaomiCloudException, "rate limit exceeded"),
         (503, "", XiaomiCloudException, "HTTP 503"),
-        (200, '{"code": 99999}', XiaomiCloudException, "Unexpected Xiaomi login response"),
+        (
+            200,
+            '{"code": 99999}',
+            XiaomiCloudException,
+            "Unexpected Xiaomi login response",
+        ),
         (200, "[]", XiaomiCloudException, "Invalid Xiaomi login response"),
         (200, "<html>", XiaomiCloudException, "Invalid Xiaomi login response"),
         (
