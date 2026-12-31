@@ -10,14 +10,18 @@ https://github.com/koenvervloesem/bluetooth-clocks.
 
 from __future__ import annotations
 
+import logging
 import struct
-from datetime import datetime
+from datetime import datetime, timedelta
+from time import monotonic
 
 from bleak.backends.device import BLEDevice
 from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 
 from .const import CHARACTERISTIC_LYWSD02_TIME
+
+_LOGGER = logging.getLogger(__name__)
 
 SECONDS_IN_HOUR = 3600
 
@@ -47,18 +51,32 @@ def pack_lywsd02_time(dt: datetime) -> bytes:
 
 
 async def async_set_lywsd02_time(ble_device: BLEDevice, dt: datetime) -> None:
-    """Connect to an LYWSD02 or LYWSD02MMC clock and set it to `dt`."""
-    payload = pack_lywsd02_time(dt)
+    """Connect to an LYWSD02 or LYWSD02MMC clock and set it to `dt`.
+
+    `dt` is the time at the moment of the call. The time it takes to connect is
+    added before the write, so that the clock is not late by that amount.
+    """
+    pack_lywsd02_time(dt)  # Check `dt` before we connect
+    start = monotonic()
     client = await establish_connection(
         BleakClientWithServiceCache, ble_device, ble_device.address
     )
     try:
         char = client.services.get_characteristic(CHARACTERISTIC_LYWSD02_TIME)
         if char is None:
+            # The service cache can be stale. Clear it, so that the next
+            # connection reads the services from the device again.
+            await client.clear_cache()
             raise BleakError(
                 f"{ble_device.address}: time characteristic "
                 f"{CHARACTERISTIC_LYWSD02_TIME} not found"
             )
+        payload = pack_lywsd02_time(dt + timedelta(seconds=monotonic() - start))
         await client.write_gatt_char(char, payload, response="write" in char.properties)
     finally:
-        await client.disconnect()
+        try:
+            await client.disconnect()
+        except Exception as err:
+            # Do not hide the result of the write: the clock is already set,
+            # or the write error is the one the caller must get.
+            _LOGGER.debug("%s: failed to disconnect: %s", ble_device.address, err)

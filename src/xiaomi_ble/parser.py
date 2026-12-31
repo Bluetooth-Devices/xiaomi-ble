@@ -2831,6 +2831,7 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         Connect to the device and set its clock to `dt`.
 
         `dt` must be timezone aware: the device shows the time in that time zone.
+        The time it takes to connect is added to `dt` before the write.
         """
         if not self.supports_set_time:
             raise NotImplementedError(

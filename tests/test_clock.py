@@ -11,6 +11,7 @@ from home_assistant_bluetooth import BluetoothServiceInfo
 
 from xiaomi_ble.clock import pack_lywsd02_time
 from xiaomi_ble.const import CHARACTERISTIC_LYWSD02_TIME
+from xiaomi_ble.devices import DEVICE_TYPES, SET_TIME_DEVICE_MODELS
 from xiaomi_ble.parser import XiaomiBluetoothDeviceData
 
 # 2024-01-02 03:04:05 UTC
@@ -92,12 +93,19 @@ def test_supports_set_time() -> None:
     assert other.supports_set_time is False
 
 
+def test_set_time_device_models_are_known() -> None:
+    """A model renamed in DEVICE_TYPES must not silently lose set time support."""
+    models = {entry.model for entry in DEVICE_TYPES.values()}
+    assert SET_TIME_DEVICE_MODELS <= models
+
+
 def _mock_client(properties: list[str]) -> MagicMock:
     char = MagicMock(properties=properties)
     client = MagicMock()
     client.services.get_characteristic.return_value = char
     client.write_gatt_char = AsyncMock()
     client.disconnect = AsyncMock()
+    client.clear_cache = AsyncMock()
     return client
 
 
@@ -112,9 +120,13 @@ def test_async_set_time(properties: list[str], response: bool) -> None:
     client = _mock_client(properties)
     dt = datetime.fromtimestamp(TIMESTAMP, timezone(timedelta(hours=2)))
 
-    with patch(
-        "xiaomi_ble.clock.establish_connection", AsyncMock(return_value=client)
-    ) as establish:
+    # The connection takes 3.5 seconds
+    with (
+        patch(
+            "xiaomi_ble.clock.establish_connection", AsyncMock(return_value=client)
+        ) as establish,
+        patch("xiaomi_ble.clock.monotonic", side_effect=[100.0, 103.5]),
+    ):
         asyncio.run(device.async_set_time(ble_device, dt))
 
     establish.assert_awaited_once()
@@ -123,7 +135,7 @@ def test_async_set_time(properties: list[str], response: bool) -> None:
     )
     client.write_gatt_char.assert_awaited_once_with(
         client.services.get_characteristic.return_value,
-        struct.pack("<Ib", TIMESTAMP, 2),
+        struct.pack("<Ib", TIMESTAMP + 3, 2),
         response=response,
     )
     client.disconnect.assert_awaited_once()
@@ -138,7 +150,38 @@ def test_async_set_time_disconnects_on_error() -> None:
 
     with (
         patch("xiaomi_ble.clock.establish_connection", AsyncMock(return_value=client)),
-        pytest.raises(BleakError),
+        pytest.raises(BleakError, match="write failed"),
+    ):
+        asyncio.run(device.async_set_time(MagicMock(address="E7"), dt))
+    client.disconnect.assert_awaited_once()
+
+
+def test_async_set_time_disconnect_error_after_write() -> None:
+    """The clock is set, so a failed disconnect is not an error."""
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(LYWSD02_SERVICE_INFO)
+    client = _mock_client(["write"])
+    client.disconnect.side_effect = BleakError("disconnect failed")
+    dt = datetime.fromtimestamp(TIMESTAMP, timezone.utc)
+
+    with patch("xiaomi_ble.clock.establish_connection", AsyncMock(return_value=client)):
+        asyncio.run(device.async_set_time(MagicMock(address="E7"), dt))
+    client.write_gatt_char.assert_awaited_once()
+    client.disconnect.assert_awaited_once()
+
+
+def test_async_set_time_write_and_disconnect_error() -> None:
+    """The caller gets the write error, not the disconnect error."""
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(LYWSD02_SERVICE_INFO)
+    client = _mock_client(["write"])
+    client.write_gatt_char.side_effect = BleakError("write failed")
+    client.disconnect.side_effect = BleakError("disconnect failed")
+    dt = datetime.fromtimestamp(TIMESTAMP, timezone.utc)
+
+    with (
+        patch("xiaomi_ble.clock.establish_connection", AsyncMock(return_value=client)),
+        pytest.raises(BleakError, match="write failed"),
     ):
         asyncio.run(device.async_set_time(MagicMock(address="E7"), dt))
     client.disconnect.assert_awaited_once()
@@ -157,6 +200,7 @@ def test_async_set_time_characteristic_missing() -> None:
     ):
         asyncio.run(device.async_set_time(MagicMock(address="E7"), dt))
     client.write_gatt_char.assert_not_awaited()
+    client.clear_cache.assert_awaited_once()
     client.disconnect.assert_awaited_once()
 
 
