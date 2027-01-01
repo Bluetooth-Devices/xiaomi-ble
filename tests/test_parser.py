@@ -8472,3 +8472,38 @@ def test_Xiaomi_Scale2_diagnostics_no_clock_drift(frame, clock):
     diagnostics = device.scale_v2_diagnostics()
     assert diagnostics["clock"] == clock
     assert diagnostics["clock_drift_seconds"] is None
+
+
+def test_Xiaomi_Scale2_poll_survives_unreadable_versions():
+    device = XiaomiBluetoothDeviceData()
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+    client = _scale2_client()
+    client.read_gatt_char = AsyncMock(side_effect=BleakError("read failed"))
+    _scale2_poll(device, client)
+    assert not device.scale_v2_diagnostics()["versions_read"]
+    assert device.scale_v2_diagnostics()["last_poll_error"] is None
+
+
+def test_poll_unchanged_for_other_devices():
+    """Scale support leaves the daily battery poll of other devices alone."""
+    advertisement = bytes_to_service_info(
+        b"q \x98\x00\x12\xf3Ok\x8d|\xc4\r\x04\x10\x02\xc4\x00",
+        address="C4:7C:8D:6B:4F:F3",
+    )
+    device = XiaomiBluetoothDeviceData()
+    device.update(advertisement)
+    assert device.poll_needed(advertisement, None)
+    assert not device.poll_needed(advertisement, 3600)
+
+    # A thermometer is never polled
+    other = XiaomiBluetoothDeviceData()
+    other.update(
+        bytes_to_service_info(
+            b"P \xaa\x01\xa3\xbf.;4-X\r\x10\x04\xb4\x00\x95\x02\n\x10\x01;",
+            address="58:2D:34:3B:2E:BF",
+        )
+    )
+    connect = AsyncMock()
+    with patch("xiaomi_ble.parser.establish_connection", connect):
+        asyncio.run(other.async_poll(Mock(address="58:2D:34:3B:2E:BF")))
+    connect.assert_not_awaited()
