@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import struct
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 
 from bleak.backends.device import BLEDevice
@@ -71,7 +71,12 @@ async def async_set_lywsd02_time(ble_device: BLEDevice, dt: datetime) -> None:
                 f"{ble_device.address}: time characteristic "
                 f"{CHARACTERISTIC_LYWSD02_TIME} not found"
             )
-        payload = pack_lywsd02_time(dt + timedelta(seconds=monotonic() - start))
+        # Add the connection time in UTC. On an aware datetime, `dt + timedelta`
+        # adds to the wall clock time and keeps the old UTC offset, which is
+        # one hour wrong if a DST change happens while we connect.
+        elapsed = timedelta(seconds=monotonic() - start)
+        now = (dt.astimezone(timezone.utc) + elapsed).astimezone(dt.tzinfo)
+        payload = pack_lywsd02_time(now)
         await client.write_gatt_char(char, payload, response="write" in char.properties)
     finally:
         try:

@@ -4,6 +4,7 @@ import asyncio
 import struct
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from bleak.exc import BleakError
@@ -139,6 +140,40 @@ def test_async_set_time(properties: list[str], response: bool) -> None:
         response=response,
     )
     client.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("local", "expected_local", "expected_offset"),
+    [
+        # Spring: 01:59:58 CET + 5 s is 03:00:03 CEST (02:00:03 does not exist)
+        (datetime(2024, 3, 31, 1, 59, 58), datetime(2024, 3, 31, 3, 0, 3), 2),
+        # Autumn: 02:59:58 CEST (first pass) + 5 s is 02:00:03 CET
+        (datetime(2024, 10, 27, 2, 59, 58), datetime(2024, 10, 27, 2, 0, 3), 1),
+    ],
+)
+def test_async_set_time_across_dst_change(
+    local: datetime, expected_local: datetime, expected_offset: int
+) -> None:
+    device = XiaomiBluetoothDeviceData()
+    assert device.supported(LYWSD02_SERVICE_INFO)
+    client = _mock_client(["write"])
+    tz = ZoneInfo("Europe/Amsterdam")
+    dt = local.replace(tzinfo=tz)  # fold=0: the first pass in autumn
+    expected = dt.timestamp() + 5
+    assert datetime.fromtimestamp(expected, tz).replace(tzinfo=None) == expected_local
+
+    # The connection takes 5 seconds and runs across the DST change
+    with (
+        patch("xiaomi_ble.clock.establish_connection", AsyncMock(return_value=client)),
+        patch("xiaomi_ble.clock.monotonic", side_effect=[100.0, 105.0]),
+    ):
+        asyncio.run(device.async_set_time(MagicMock(address="E7"), dt))
+
+    client.write_gatt_char.assert_awaited_once_with(
+        client.services.get_characteristic.return_value,
+        struct.pack("<Ib", int(expected), expected_offset),
+        response=True,
+    )
 
 
 def test_async_set_time_disconnects_on_error() -> None:
