@@ -1,12 +1,16 @@
 """The tests for the Xiaomi ble parser."""
 
+import asyncio
+import datetime
 import logging
 import struct
+import time
 from collections.abc import Callable
 from typing import Any
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from bleak.exc import BleakError
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 from home_assistant_bluetooth import BluetoothServiceInfo
 from sensor_state_data import (
@@ -29,6 +33,7 @@ from xiaomi_ble.parser import (
     ExtendedBinarySensorDeviceClass,
     ExtendedSensorDeviceClass,
     XiaomiBluetoothDeviceData,
+    _scale_v2_clock_needs_sync,
     mmc_t201_body_temperature,
     obj4a08,
     obj4a68,
@@ -71,6 +76,7 @@ KEY_KEY_ID = DeviceKey(key="key_id", device_id=None)
 KEY_LOCK_METHOD = DeviceKey(key="lock_method", device_id=None)
 KEY_MASS_NON_STABILIZED = DeviceKey(key="mass_non_stabilized", device_id=None)
 KEY_MASS = DeviceKey(key="mass", device_id=None)
+KEY_MEASUREMENT_STATUS = DeviceKey(key="measurement_status", device_id=None)
 KEY_MOISTURE = DeviceKey(key="moisture", device_id=None)
 KEY_BOTTOM_SUBMERSION = DeviceKey(key="bottom_submersion", device_id=None)
 KEY_TOP_SPLASH = DeviceKey(key="top_splash", device_id=None)
@@ -1682,6 +1688,11 @@ def test_Xiaomi_Scale2():
                 device_class=DeviceClass.IMPEDANCE,
                 native_unit_of_measurement=Units.OHM,
             ),
+            KEY_MEASUREMENT_STATUS: SensorDescription(
+                device_key=KEY_MEASUREMENT_STATUS,
+                device_class=ExtendedSensorDeviceClass.MEASUREMENT_STATUS,
+                native_unit_of_measurement=None,
+            ),
             KEY_SIGNAL_STRENGTH: SensorDescription(
                 device_key=KEY_SIGNAL_STRENGTH,
                 device_class=DeviceClass.SIGNAL_STRENGTH,
@@ -1704,6 +1715,11 @@ def test_Xiaomi_Scale2():
             ),
             KEY_SIGNAL_STRENGTH: SensorValue(
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+            KEY_MEASUREMENT_STATUS: SensorValue(
+                name="Measurement Status",
+                device_key=KEY_MEASUREMENT_STATUS,
+                native_value="complete",
             ),
         },
         binary_entity_descriptions={
@@ -1752,6 +1768,11 @@ def test_Xiaomi_Scale2_non_stabilized():
                 device_class=DeviceClass.MASS_NON_STABILIZED,
                 native_unit_of_measurement=Units.MASS_KILOGRAMS,
             ),
+            KEY_MEASUREMENT_STATUS: SensorDescription(
+                device_key=KEY_MEASUREMENT_STATUS,
+                device_class=ExtendedSensorDeviceClass.MEASUREMENT_STATUS,
+                native_unit_of_measurement=None,
+            ),
             KEY_SIGNAL_STRENGTH: SensorDescription(
                 device_key=KEY_SIGNAL_STRENGTH,
                 device_class=DeviceClass.SIGNAL_STRENGTH,
@@ -1766,6 +1787,11 @@ def test_Xiaomi_Scale2_non_stabilized():
             ),
             KEY_SIGNAL_STRENGTH: SensorValue(
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+            KEY_MEASUREMENT_STATUS: SensorValue(
+                name="Measurement Status",
+                device_key=KEY_MEASUREMENT_STATUS,
+                native_value="weighing",
             ),
         },
         binary_entity_descriptions={
@@ -1881,6 +1907,11 @@ def test_Xiaomi_Scale2_reset():
                 device_class=DeviceClass.MASS_NON_STABILIZED,
                 native_unit_of_measurement=Units.MASS_KILOGRAMS,
             ),
+            KEY_MEASUREMENT_STATUS: SensorDescription(
+                device_key=KEY_MEASUREMENT_STATUS,
+                device_class=ExtendedSensorDeviceClass.MEASUREMENT_STATUS,
+                native_unit_of_measurement=None,
+            ),
             KEY_SIGNAL_STRENGTH: SensorDescription(
                 device_key=KEY_SIGNAL_STRENGTH,
                 device_class=DeviceClass.SIGNAL_STRENGTH,
@@ -1896,6 +1927,11 @@ def test_Xiaomi_Scale2_reset():
             KEY_SIGNAL_STRENGTH: SensorValue(
                 name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
             ),
+            KEY_MEASUREMENT_STATUS: SensorValue(
+                name="Measurement Status",
+                device_key=KEY_MEASUREMENT_STATUS,
+                native_value="interrupted",
+            ),
         },
         binary_entity_descriptions={
             KEY_STABILIZED: BinarySensorDescription(
@@ -1909,6 +1945,515 @@ def test_Xiaomi_Scale2_reset():
             ),
         },
     )
+
+
+@pytest.mark.parametrize(
+    "frames",
+    [
+        pytest.param(
+            [
+                ("0204b2070a1b020d1c00004042", "weighing"),
+                ("0224b2070a1b020d1c00004042", "measuring_impedance"),
+                ("0224b2070a1b020d1cfeff4042", "measuring_impedance"),
+                ("0226b2070a1b020d1ccb014042", "complete"),
+                ("02a6b2070a1b020d2fcb014042", "complete"),
+            ],
+            id="barefoot",
+        ),
+        pytest.param(
+            [
+                ("0204b2070a1b02081300004817", "weighing"),
+                ("0224b2070a1b02081300004817", "measuring_impedance"),
+                ("0224b2070a1b020813feff4817", "measuring_impedance"),
+                ("0224b2070a1b020813fdff4817", "impedance_failed"),
+                ("02a4b2070a1b020819fdff4817", "impedance_failed"),
+            ],
+            id="socks",
+        ),
+        pytest.param(
+            [
+                ("0224b2070a1b02090400004817", "measuring_impedance"),
+                ("0224b2070a1b020904feff4817", "measuring_impedance"),
+                ("0284b2070a1b02090a0000f447", "interrupted"),
+            ],
+            id="stepped-off-while-measuring",
+        ),
+        pytest.param(
+            [
+                ("0224ea070c1f131d0a00001a4a", "measuring_impedance"),
+                ("0224ea070c1f131d0afeff1a4a", "measuring_impedance"),
+                # The scale reports no contact as the feet leave
+                ("02a4ea070c1f131d10fdff1a4a", "interrupted"),
+                # It repeats the step-off frame
+                ("02a4ea070c1f131d10fdff1a4a", "interrupted"),
+            ],
+            id="stepped-off-while-measuring-no-contact-code",
+        ),
+        pytest.param(
+            [
+                ("0204ea070c1f13221f0000b806", "weighing"),
+                # 8.75 kg bag: the scale flags it and skips impedance
+                ("0624ea070c1f1322200000d606", "weight_only"),
+                ("06a4ea070c1f1322330000d606", "weight_only"),
+            ],
+            id="object",
+        ),
+        pytest.param(
+            [
+                # Objects stacked without stepping off: the scale locks again
+                # on every change and only measures impedance from 10 kg
+                ("0624ea070c1f13250100007607", "weight_only"),
+                ("0224ea070c1f1325060000ac08", "measuring_impedance"),
+                ("0224ea070c1f132506feffac08", "measuring_impedance"),
+                ("0224ea070c1f132506fdffac08", "impedance_failed"),
+                ("0624ea070c1f13250e00007607", "weight_only"),
+            ],
+            id="objects-around-10-kg",
+        ),
+        pytest.param(
+            [
+                ("0204b2070a1b02081c0000560e", "weighing"),
+                ("0284b2070a1b02081e00006c07", "interrupted"),
+            ],
+            id="stepped-off-while-weighing",
+        ),
+    ],
+)
+def test_Xiaomi_Scale2_measurement_status(frames):
+    """Replay MiScale V2 weighings captured from a real XMTZC05HM."""
+    device = XiaomiBluetoothDeviceData()
+    for frame, expected in frames:
+        update = device.update(
+            BluetoothServiceInfo(
+                name="MIBFS",
+                address="50:FB:19:1B:B5:DC",
+                rssi=-60,
+                manufacturer_data={},
+                service_data={SERVICE_SCALE2: bytes.fromhex(frame)},
+                service_uuids=[SERVICE_SCALE2],
+                source="",
+            )
+        )
+        status = update.entity_values[KEY_MEASUREMENT_STATUS].native_value
+        assert status == expected, frame
+
+
+def test_Xiaomi_Scale2_idle_frame_keeps_status():
+    """An empty-scale frame must not overwrite the outcome of the last weighing."""
+    device = XiaomiBluetoothDeviceData()
+    for frame in ("0226b2070a1b020d1ccb014042", "0204b2070a1b020d3000000000"):
+        update = device.update(
+            BluetoothServiceInfo(
+                name="MIBFS",
+                address="50:FB:19:1B:B5:DC",
+                rssi=-60,
+                manufacturer_data={},
+                service_data={SERVICE_SCALE2: bytes.fromhex(frame)},
+                service_uuids=[SERVICE_SCALE2],
+                source="",
+            )
+        )
+    assert update.entity_values[KEY_MEASUREMENT_STATUS].native_value == "complete"
+
+
+@pytest.mark.parametrize(
+    "data_string",
+    [
+        # Stepped off mid-weighing, load cell read 44.50 kg as the feet left
+        # (the stable reading a second earlier was 94.80 kg).
+        b"\x02\x84\xb2\x07\x0a\x1b\x02\x0c\x33\x00\x00\xc4\x22",
+        # Stepped off while measuring impedance: stabilized bit still set,
+        # the no-contact code in the impedance field, junk weight
+        b"\x02\xa4\xeb\x07\x01\x01\x02\x04\x37\xfd\xff\x7e\x09",
+    ],
+)
+def test_Xiaomi_Scale2_step_off_weight_ignored(data_string):
+    """Step-off frames of the MiScale V2 must not report their weight field."""
+    device = XiaomiBluetoothDeviceData()
+    update = device.update(
+        BluetoothServiceInfo(
+            name="MIBFS",
+            address="50:FB:19:1B:B5:DC",
+            rssi=-60,
+            manufacturer_data={},
+            service_data={SERVICE_SCALE2: data_string},
+            service_uuids=[SERVICE_SCALE2],
+            source="",
+        )
+    )
+    assert update.entity_values[KEY_MASS_NON_STABILIZED].native_value == 0.0
+    assert KEY_MASS not in update.entity_values
+    assert KEY_IMPEDANCE not in update.entity_values
+    assert update.binary_entity_values[KEY_STABILIZED].native_value is False
+
+
+@pytest.mark.parametrize(
+    ("frame", "mass", "impedance"),
+    [
+        # Each repeats the reading of the frames sent before the step-off
+        ("02a6b2070a1b020d2fcb014042", 84.8, 459),
+        ("02a6b2070a1b02092988024817", 29.8, 648),
+        # HA missed the frames before this one
+        ("02a6eb0701010b28344902b649", 94.35, 585),
+    ],
+)
+def test_Xiaomi_Scale2_step_off_after_full_measurement(frame, mass, impedance):
+    """Step-off frames of a full measurement still carry its result."""
+    device = XiaomiBluetoothDeviceData()
+    update = device.update(_scale2_service_info(bytes.fromhex(frame)))
+    assert update.entity_values[KEY_MASS].native_value == mass
+    assert update.entity_values[KEY_IMPEDANCE].native_value == impedance
+    assert update.entity_values[KEY_MASS_NON_STABILIZED].native_value == 0.0
+    assert update.binary_entity_values[KEY_STABILIZED].native_value is False
+    # The clock ran again at step-off: not the time of the measurement
+    assert KEY_TIMESTAMP not in update.entity_values
+
+
+def test_Xiaomi_Scale2_wake_up_repeat_of_step_off_weight_ignored():
+    """The first frame after waking up may repeat the last step-off weight."""
+    device = XiaomiBluetoothDeviceData()
+    values = []
+    for frame in (
+        # Quick on/off: the step-off frame read 55.40 kg as the feet left
+        "0284ea070c1f131d370000482b",
+        # Next weighing, first frame: same 55.40 kg, removed flag cleared
+        "0204ea070c1f131f000000482b",
+        # Real readings
+        "0204ea070c1f131f000000ce4a",
+        "0204ea070c1f131f010000744a",
+    ):
+        update = device.update(
+            BluetoothServiceInfo(
+                name="MIBFS",
+                address="50:FB:19:1B:B5:DC",
+                rssi=-60,
+                manufacturer_data={},
+                service_data={SERVICE_SCALE2: bytes.fromhex(frame)},
+                service_uuids=[SERVICE_SCALE2],
+                source="",
+            )
+        )
+        values.append(update.entity_values[KEY_MASS_NON_STABILIZED].native_value)
+    assert values == [0.0, 0.0, 95.75, 95.3]
+
+
+def _scale2_update(frame: str) -> SensorUpdate:
+    return XiaomiBluetoothDeviceData().update(
+        BluetoothServiceInfo(
+            name="MIBFS",
+            address="50:FB:19:1B:B5:DC",
+            rssi=-60,
+            manufacturer_data={},
+            service_data={SERVICE_SCALE2: bytes.fromhex(frame)},
+            service_uuids=[SERVICE_SCALE2],
+            source="",
+        )
+    )
+
+
+@pytest.fixture
+def zurich_local_time(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Zurich")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_Xiaomi_Scale2_timestamp(zurich_local_time):
+    """A stabilized frame from a scale with a set clock reports its time."""
+    # 2026-12-31 19:11:08 local, 84.80 kg, 459 ohm
+    update = _scale2_update("0226ea070c1f130b08cb014042")
+    assert update.entity_values[KEY_TIMESTAMP].native_value == datetime.datetime(
+        2026, 12, 31, 18, 11, 8, tzinfo=datetime.timezone.utc
+    )
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        # Clock never set: the scale counts from 1970
+        "0226b2070a1b020d1ccb014042",
+        # Not stabilized yet: the field still runs with the clock
+        "0204ea070c1f130b0800004042",
+        # Step-off frame
+        "02a6ea070c1f130b08cb014042",
+        # Impossible date (month 13)
+        "0226ea070d1f130b08cb014042",
+    ],
+)
+def test_Xiaomi_Scale2_no_timestamp(frame, zurich_local_time):
+    """Frames without a trustworthy measurement time report no timestamp."""
+    assert KEY_TIMESTAMP not in _scale2_update(frame).entity_values
+
+
+SCALE2_STEP_OFF_CLOCK_UNSET = bytes.fromhex("02a6b2070a1b020d2fcb014042")
+SCALE2_STEP_OFF_2026 = bytes.fromhex("0284ea070c1f130b080000a41a")
+SCALE2_WEIGHING_CLOCK_UNSET = bytes.fromhex("0204b2070a1b020d1c00004042")
+SCALE2_STEP_OFF_TIME = datetime.datetime(2026, 12, 31, 19, 11, 8)
+
+
+def _scale2_service_info(frame: bytes) -> BluetoothServiceInfo:
+    return BluetoothServiceInfo(
+        name="MIBFS",
+        address="50:FB:19:1B:B5:DC",
+        rssi=-60,
+        manufacturer_data={},
+        service_data={SERVICE_SCALE2: frame},
+        service_uuids=[SERVICE_SCALE2],
+        source="",
+    )
+
+
+@pytest.mark.parametrize(
+    ("frame", "last_poll", "now", "expected"),
+    [
+        # Clock never set, person just stepped off
+        (SCALE2_STEP_OFF_CLOCK_UNSET, None, SCALE2_STEP_OFF_TIME, True),
+        # Clock never set but someone is on the scale: wait for the step-off
+        (SCALE2_WEIGHING_CLOCK_UNSET, None, SCALE2_STEP_OFF_TIME, False),
+        # Clock right
+        (SCALE2_STEP_OFF_2026, None, SCALE2_STEP_OFF_TIME, False),
+        # Clock 90 s off: still fine
+        (
+            SCALE2_STEP_OFF_2026,
+            None,
+            SCALE2_STEP_OFF_TIME + datetime.timedelta(seconds=90),
+            False,
+        ),
+        # Clock 10 min off
+        (
+            SCALE2_STEP_OFF_2026,
+            None,
+            SCALE2_STEP_OFF_TIME + datetime.timedelta(minutes=10),
+            True,
+        ),
+        # Clock 10 min ahead
+        (
+            SCALE2_STEP_OFF_2026,
+            None,
+            SCALE2_STEP_OFF_TIME - datetime.timedelta(minutes=10),
+            True,
+        ),
+        # Synced 10 minutes ago and still wrong: don't hammer the scale
+        (SCALE2_STEP_OFF_CLOCK_UNSET, 600, SCALE2_STEP_OFF_TIME, False),
+        # Last attempt over an hour ago: retry
+        (SCALE2_STEP_OFF_CLOCK_UNSET, 3700, SCALE2_STEP_OFF_TIME, True),
+        # Impossible date (month 13)
+        (
+            bytes.fromhex("0284ea070d1f130b080000a41a"),
+            None,
+            SCALE2_STEP_OFF_TIME,
+            True,
+        ),
+        # Truncated frame
+        (SCALE2_STEP_OFF_CLOCK_UNSET[:12], None, SCALE2_STEP_OFF_TIME, False),
+    ],
+)
+def test_Xiaomi_Scale2_clock_needs_sync(frame, last_poll, now, expected):
+    assert _scale_v2_clock_needs_sync(frame, last_poll, now) is expected
+
+
+def test_Xiaomi_Scale2_poll_needed():
+    device = XiaomiBluetoothDeviceData()
+    assert not device.poll_needed(
+        _scale2_service_info(SCALE2_STEP_OFF_CLOCK_UNSET), None
+    )  # pending: nothing parsed yet
+    device.update(_scale2_service_info(SCALE2_WEIGHING_CLOCK_UNSET))
+    assert not device.poll_needed(
+        _scale2_service_info(SCALE2_WEIGHING_CLOCK_UNSET), None
+    )
+    device.update(_scale2_service_info(SCALE2_STEP_OFF_CLOCK_UNSET))
+    assert device.poll_needed(_scale2_service_info(SCALE2_STEP_OFF_CLOCK_UNSET), None)
+    # The scale repeats its step-off frame; only the first one may poll
+    device.update(_scale2_service_info(SCALE2_STEP_OFF_CLOCK_UNSET))
+    assert not device.poll_needed(
+        _scale2_service_info(SCALE2_STEP_OFF_CLOCK_UNSET), None
+    )
+
+
+def test_Xiaomi_Scale2_no_poll_on_cached_step_off():
+    """A step-off frame not preceded by a weighing is a stale cached frame."""
+    device = XiaomiBluetoothDeviceData()
+    device.update(_scale2_service_info(SCALE2_STEP_OFF_2026))
+    assert not device.poll_needed(_scale2_service_info(SCALE2_STEP_OFF_2026), None)
+
+
+def _scale2_step_off_with_unset_clock() -> XiaomiBluetoothDeviceData:
+    """A device that just saw a weighing end on a scale whose clock is unset."""
+    device = XiaomiBluetoothDeviceData()
+    device.update(_scale2_service_info(SCALE2_WEIGHING_CLOCK_UNSET))
+    step_off = _scale2_service_info(SCALE2_STEP_OFF_CLOCK_UNSET)
+    device.update(step_off)
+    assert device.poll_needed(step_off, None)
+    return device
+
+
+def test_Xiaomi_Scale2_poll_sets_clock_and_versions():
+    """Polling writes local time to 0x2A2B and reads the revision strings."""
+    device = _scale2_step_off_with_unset_clock()
+    client = _scale2_client()
+
+    class FakeDatetime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 31, 19, 10, 41)
+
+    with patch("xiaomi_ble.parser.datetime.datetime", FakeDatetime):
+        update = _scale2_poll(device, client)
+
+    client.write_gatt_char.assert_awaited_once_with(
+        "00002a2b-0000-1000-8000-00805f9b34fb",
+        bytes.fromhex("ea070c1f130a29000001"),
+        response=True,
+    )
+    client.disconnect.assert_awaited_once()
+    assert update.devices[None].sw_version == "V1.0.0.12"
+    assert update.devices[None].hw_version == "V0.24.131.09"
+
+
+def test_Xiaomi_Scale2_poll_disconnects_on_failed_write():
+    device = _scale2_step_off_with_unset_clock()
+    client = Mock()
+    client.write_gatt_char = AsyncMock(side_effect=BleakError("write failed"))
+    client.disconnect = AsyncMock()
+    with patch(
+        "xiaomi_ble.parser.establish_connection", AsyncMock(return_value=client)
+    ):
+        with pytest.raises(BleakError):
+            asyncio.run(device.async_poll(Mock(address="50:FB:19:1B:B5:DC")))
+    client.disconnect.assert_awaited_once()
+    assert device.scale_v2_diagnostics()["last_poll_error"] == (
+        "BleakError: write failed"
+    )
+    assert device.scale_v2_diagnostics()["last_poll"] is not None
+
+
+SCALE2_WEIGHING_2026 = bytes.fromhex("0204ea070c1f132b1f0000fc53")
+SCALE2_STEP_OFF_2026_LIVE = bytes.fromhex("0284ea070c1f132b2900005212")
+
+
+def _scale2_client() -> Mock:
+    client = Mock()
+    client.write_gatt_char = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.read_gatt_char = AsyncMock(
+        side_effect={
+            "00002a28-0000-1000-8000-00805f9b34fb": b"V1.0.0.12",
+            "00002a27-0000-1000-8000-00805f9b34fb": b"V0.24.131.09",
+        }.get
+    )
+    return client
+
+
+def _scale2_poll(device: XiaomiBluetoothDeviceData, client: Mock) -> SensorUpdate:
+    with patch(
+        "xiaomi_ble.parser.establish_connection", AsyncMock(return_value=client)
+    ):
+        return asyncio.run(device.async_poll(Mock(address="50:FB:19:1B:B5:DC")))
+
+
+def _scale2_weigh(device: XiaomiBluetoothDeviceData, now: datetime.datetime) -> bool:
+    """Run one live weighing and return whether HA would poll on step-off."""
+    device.update(_scale2_service_info(SCALE2_WEIGHING_2026))
+    step_off = _scale2_service_info(SCALE2_STEP_OFF_2026_LIVE)
+    device.update(step_off)
+
+    class FakeDatetime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    with patch("xiaomi_ble.parser.datetime.datetime", FakeDatetime):
+        return device.poll_needed(step_off, None)
+
+
+SCALE2_CLOCK_RIGHT = datetime.datetime(2026, 12, 31, 19, 43, 41)
+
+
+@pytest.mark.parametrize(
+    ("frame", "unit"),
+    [
+        ("0224ea070c1f132b1f00004042", "kg"),
+        ("0324ea070c1f132c380000a451", "lb"),
+        ("02e4eb070101020528fdffd809", "catty"),
+    ],
+)
+def test_Xiaomi_Scale2_unit(frame, unit):
+    device = XiaomiBluetoothDeviceData()
+    device.update(_scale2_service_info(bytes.fromhex(frame)))
+    assert device.scale_v2_unit == unit
+
+
+def test_Xiaomi_Scale2_versions_read_once():
+    """With a correct clock, one connection still picks up the versions."""
+    device = XiaomiBluetoothDeviceData()
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+    client = _scale2_client()
+    update = _scale2_poll(device, client)
+    client.write_gatt_char.assert_not_awaited()  # clock was right
+    assert update.devices[None].sw_version == "V1.0.0.12"
+    assert update.devices[None].hw_version == "V0.24.131.09"
+    assert not _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+
+
+@pytest.mark.parametrize(
+    ("unit", "command", "broadcast"),
+    [
+        ("lb", "06040001", "0324ea070c1f132c380000a451"),
+        ("catty", "06040002", "02e4eb070101020528fdffd809"),
+    ],
+)
+def test_Xiaomi_Scale2_switch_unit(unit, command, broadcast):
+    """The request stays until a broadcast reports the new unit."""
+    device = XiaomiBluetoothDeviceData()
+    device.request_scale_v2_unit(unit)
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+    client = _scale2_client()
+    _scale2_poll(device, client)
+    client.write_gatt_char.assert_awaited_once_with(
+        "00001542-0000-3512-2118-0009af100700",
+        bytes.fromhex(command),
+        response=True,
+    )
+    assert device.scale_v2_change_pending
+
+    device.update(_scale2_service_info(bytes.fromhex(broadcast)))
+    assert device.scale_v2_unit == unit
+    assert not device.scale_v2_change_pending
+
+
+def test_Xiaomi_Scale2_request_current_unit_is_a_no_op():
+    device = XiaomiBluetoothDeviceData()
+    device.update(_scale2_service_info(SCALE2_WEIGHING_2026))
+    device.request_scale_v2_unit("lb")
+    device.request_scale_v2_unit("kg")
+    assert not device.scale_v2_change_pending
+    with pytest.raises(ValueError):
+        device.request_scale_v2_unit("stone")
+
+
+def test_Xiaomi_Scale2_clock_factory_reset():
+    """Reset writes 1970 and keeps the automatic sync from undoing it."""
+    device = XiaomiBluetoothDeviceData()
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+    _scale2_poll(device, _scale2_client())
+
+    device.request_scale_v2_clock_reset()
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+    client = _scale2_client()
+    _scale2_poll(device, client)
+    write = client.write_gatt_char.await_args
+    assert write.args[1] == bytes.fromhex("b2070101000000000001")
+    assert not device.scale_v2_change_pending
+
+    # Clock now far off, but the automatic sync stays out of it
+    assert not _scale2_weigh(device, SCALE2_CLOCK_RIGHT + datetime.timedelta(days=1))
+
+    # Asking for a sync turns it back on
+    device.request_scale_v2_clock_sync()
+    assert device.scale_v2_auto_clock_sync
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
 
 
 def test_Xiaomi_GCLS002():
@@ -7883,3 +8428,47 @@ def test_Xiaomi_MHO_H413_unencrypted_beacon() -> None:
     device = XiaomiBluetoothDeviceData()
     assert device.supported(advertisement)
     assert device.device_type == "MHO-H413"
+
+
+def test_Xiaomi_Scale2_diagnostics():
+    device = XiaomiBluetoothDeviceData()
+    assert device.scale_v2_diagnostics()["clock"] is None
+
+    device.update(_scale2_service_info(SCALE2_WEIGHING_2026))
+    diagnostics = device.scale_v2_diagnostics()
+    assert diagnostics["loaded"]
+    assert diagnostics["measurement_status"] == "weighing"
+    assert diagnostics["clock"] == "2026-12-31T19:43:31"
+    # The first frame may come from a cache, so no drift from it
+    assert diagnostics["clock_drift_seconds"] is None
+    assert diagnostics["last_poll"] is None
+    assert "mass" not in str(diagnostics)
+
+    device.update(_scale2_service_info(SCALE2_STEP_OFF_2026_LIVE))
+    diagnostics = device.scale_v2_diagnostics()
+    assert not diagnostics["loaded"]
+    assert isinstance(diagnostics["clock_drift_seconds"], int)
+
+    _scale2_poll(device, _scale2_client())
+    diagnostics = device.scale_v2_diagnostics()
+    assert diagnostics["versions_read"]
+    assert diagnostics["last_poll"] is not None
+    assert diagnostics["last_poll_error"] is None
+
+
+@pytest.mark.parametrize(
+    ("frame", "clock"),
+    [
+        # Clock never set: shown as is, no drift
+        ("02a6b2070a1b020d2fcb014042", "1970-10-27T02:13:47"),
+        # Weight locked: the clock field is frozen, so no drift either
+        ("0224ea070c1f132b1f00004042", "2026-12-31T19:43:31"),
+    ],
+)
+def test_Xiaomi_Scale2_diagnostics_no_clock_drift(frame, clock):
+    device = XiaomiBluetoothDeviceData()
+    device.update(_scale2_service_info(SCALE2_WEIGHING_2026))
+    device.update(_scale2_service_info(bytes.fromhex(frame)))
+    diagnostics = device.scale_v2_diagnostics()
+    assert diagnostics["clock"] == clock
+    assert diagnostics["clock_drift_seconds"] is None
