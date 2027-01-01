@@ -15,6 +15,9 @@ SERVICE_SCALE2 = "0000181b-0000-1000-8000-00805f9b34fb"
 # as well as the firmware version
 CHARACTERISTIC_BATTERY = "00001a02-0000-1000-8000-00805f9b34fb"
 
+# Writing to this characteristic sets the time on a LYWSD02 / LYWSD02MMC clock
+CHARACTERISTIC_LYWSD02_TIME = "ebe0ccb7-7a0a-4b0c-8a1a-6ff2997da3a6"
+
 
 class EncryptionScheme(Enum):
     """Encryption Schemes for Xiaomi MiBeacon."""
