@@ -30,7 +30,7 @@ from .cloud import (
 from .devices import SET_TIME_DEVICE_MODELS, SLEEPY_DEVICE_MODELS
 from .parser import EncryptionScheme, XiaomiBluetoothDeviceData
 
-__version__ = "1.30.0"
+__version__ = "1.31.0"
 
 __all__ = [
     "SET_TIME_DEVICE_MODELS",
