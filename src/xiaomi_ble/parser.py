@@ -6,6 +6,7 @@ MIT License applies.
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import logging
 import struct
@@ -13,6 +14,7 @@ from typing import Any
 
 from bleak import BleakClient
 from bleak.backends.device import BLEDevice
+from bleak.exc import BleakError
 from bleak_retry_connector import establish_connection
 from bluetooth_data_tools import short_address
 from bluetooth_sensor_state_data import BluetoothData
@@ -30,11 +32,16 @@ from sensor_state_data import (
 from .clock import async_set_lywsd02_time
 from .const import (
     CHARACTERISTIC_BATTERY,
+    CHARACTERISTIC_CURRENT_TIME,
+    CHARACTERISTIC_HARDWARE_REVISION,
+    CHARACTERISTIC_SCALE2_CONFIG,
+    CHARACTERISTIC_SOFTWARE_REVISION,
     SERVICE_HHCCJCY10,
     SERVICE_MIBEACON,
     SERVICE_SCALE1,
     SERVICE_SCALE2,
     TIMEOUT_1DAY,
+    TIMEOUT_1HOUR,
     EncryptionScheme,
     ExtendedBinarySensorDeviceClass,
     ExtendedSensorDeviceClass,
@@ -2181,6 +2188,78 @@ LEGACY_UNENCRYPTED_FRAME_DEVICE_IDS = {
 }
 
 
+# MiScale V2 frame (0x181B, 13 bytes): 0 flags (bit 0 lb, bit 2 under 10 kg),
+# 1 flags (bit 1 impedance valid, bit 5 stabilized, bit 6 catty, bit 7 removed),
+# 2-8 local clock (frozen while a weight is locked), 9-10 impedance or status
+# code, 11-12 weight (kg * 200, lb or catty * 100)
+SCALE_V2_IMPEDANCE_NO_CONTACT = 0xFFFD
+SCALE_V2_MAX_CLOCK_DRIFT = 120  # seconds
+SCALE_V2_UNITS = {"kg": 0, "lb": 1, "catty": 2}
+SCALE_V2_FACTORY_CLOCK = datetime.datetime(1970, 1, 1)
+SCALE_V2_MAX_UNIT_WRITES = 3  # failed writes before a unit request is dropped
+
+
+def _scale_v2_measurement_status(
+    impedance: int,
+    mass: float,
+    mass_stabilized: bool,
+    mass_removed: bool,
+    impedance_valid: bool,
+    previous: str | None,
+    weight_only: bool,
+) -> str | None:
+    """Return where a MiScale V2 measurement stands, None for idle frames.
+
+    A no-contact code first seen on step-off means the person left early.
+    """
+    if impedance_valid:
+        return "complete"
+    if weight_only and (mass_stabilized or mass_removed):
+        return "weight_only"
+    if impedance == SCALE_V2_IMPEDANCE_NO_CONTACT:
+        if mass_removed and previous in ("measuring_impedance", "interrupted"):
+            return "interrupted"
+        return "impedance_failed"
+    if mass_removed:
+        return "interrupted"
+    if mass_stabilized:
+        return "measuring_impedance"
+    return "weighing" if mass > 0 else None
+
+
+def _scale_v2_clock(raw: bytes) -> datetime.datetime | None:
+    """Decode the MiScale V2 clock, None if never set (1970) or invalid."""
+    try:
+        clock = datetime.datetime(int.from_bytes(raw[:2], "little"), *raw[2:7])
+    except ValueError:
+        return None
+    return clock if clock.year >= 2000 else None
+
+
+def _scale_v2_clock_needs_sync(
+    frame: bytes, last_poll: float | None, now: datetime.datetime
+) -> bool:
+    """Tell if a MiScale V2 step-off frame shows a clock to set.
+
+    Only step-off frames: the scale stops broadcasting while connected.
+    """
+    if len(frame) != 13 or not frame[1] & 0x80:
+        return False
+    if last_poll is not None and last_poll < TIMEOUT_1HOUR:
+        return False
+    clock = _scale_v2_clock(frame[2:9])
+    return clock is None or abs((clock - now).total_seconds()) > (
+        SCALE_V2_MAX_CLOCK_DRIFT
+    )
+
+
+def _current_time_payload(now: datetime.datetime) -> bytes:
+    """Build a Current Time (0x2A2B) value, as openScale writes it."""
+    return now.year.to_bytes(2, "little") + bytes(
+        [now.month, now.day, now.hour, now.minute, now.second, 0, 0, 1]
+    )
+
+
 class XiaomiBluetoothDeviceData(BluetoothData):
     """Data for Xiaomi BLE sensors."""
 
@@ -2220,6 +2299,28 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         # If this is True, the device is not sending advertisements
         # in a regular interval
         self.sleepy_device = False
+
+        # MiScale V2
+        self.is_scale_v2 = False
+        self.scale_v2_unit: str | None = None
+        self.scale_v2_requested_unit: str | None = None
+        self.scale_v2_clock_sync_requested = False
+        self.scale_v2_clock_reset_requested = False
+        self.scale_v2_auto_clock_sync = True  # off after a clock reset
+        self.scale_v2_live_step_off = False  # first step-off after a weighing
+        # Time zone of the scale clock, None for the one of the process
+        self.scale_v2_timezone: datetime.tzinfo | None = None
+        self._scale_v2_loaded = False
+        self._scale_v2_locked_weight: float | None = None
+        self._scale_v2_unit_write_failures = 0
+        self._scale_v2_status: str | None = None
+        self._scale_v2_step_off_weight: float | None = None
+        self._scale_v2_clock_due = False
+        self._scale_v2_versions_read = False
+        self._scale_v2_frame: bytes | None = None
+        self._scale_v2_frame_at: datetime.datetime | None = None
+        self._scale_v2_last_poll: datetime.datetime | None = None
+        self._scale_v2_last_poll_error: str | None = None
 
     def set_bindkey(self, bindkey: bytes | None) -> None:
         """Set the bindkey."""
@@ -2612,11 +2713,19 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         self.set_device_manufacturer("Xiaomi")
         self.pending = False
         self.sleepy_device = True
+        self.is_scale_v2 = True
+        # Only a frame that follows a different one is live, not a cached one
+        self._scale_v2_frame_at = (
+            self._scale_v2_now()
+            if self._scale_v2_frame is not None and data != self._scale_v2_frame
+            else None
+        )
+        self._scale_v2_frame = data
 
         control_bytes = data[:2]
         # skip bytes containing date and time
         impedance = int.from_bytes(data[9:11], byteorder="little")
-        mass = float(int.from_bytes(data[11:13], byteorder="little"))
+        mass = raw_mass = float(int.from_bytes(data[11:13], byteorder="little"))
 
         # Decode control bytes
         control_flags = "".join([bin(byte)[2:].zfill(8) for byte in control_bytes])
@@ -2626,7 +2735,31 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         mass_in_kilograms = not mass_in_catty and not mass_in_pounds
         mass_stabilized = bool(int(control_flags[10]))
         mass_removed = bool(int(control_flags[8]))
-        impedance_stabilized = bool(int(control_flags[14]))
+        impedance_valid = bool(int(control_flags[14])) and 0 < impedance < 0xFF00
+        self.scale_v2_unit = (
+            "lb" if mass_in_pounds else "catty" if mass_in_catty else "kg"
+        )
+        if self.scale_v2_requested_unit == self.scale_v2_unit:
+            self.scale_v2_requested_unit = None
+
+        # A step-off after a full measurement repeats its weight and impedance
+        completed_mass = (
+            mass if mass_removed and mass_stabilized and impedance_valid else 0.0
+        )
+        if mass_removed:
+            # Other step-off frames carry a junk weight
+            self._scale_v2_step_off_weight = mass
+            mass = 0.0
+        elif mass == self._scale_v2_step_off_weight and not mass_stabilized:
+            # Wake-up frame repeating the junk weight: a weighing starts
+            self._scale_v2_step_off_weight = None
+            self.scale_v2_live_step_off = False
+            return True
+        else:
+            self._scale_v2_step_off_weight = None
+
+        self.scale_v2_live_step_off = mass_removed and self._scale_v2_loaded
+        self._scale_v2_loaded = not mass_removed and mass > 0
 
         # Reset stabilization state when scale is empty / user steps off
         if mass == 0:
@@ -2637,15 +2770,17 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                 native_value=False,
             )
 
-        if mass_in_kilograms:
-            # sensor advertises kg * 200
-            mass /= 200
-        elif mass_in_pounds:
-            # sensor advertises lbs * 100, conversion to kg (1 lbs = 0.45359237 kg)
-            mass *= 0.0045359237
-        else:
+        def to_kilograms(raw: float) -> float:
+            if mass_in_kilograms:
+                # sensor advertises kg * 200
+                return raw / 200
+            if mass_in_pounds:
+                # sensor advertises lbs * 100, conversion to kg (1 lbs = 0.45359237 kg)
+                return raw * 0.0045359237
             # sensor advertises catty * 100, conversion to kg (1 catty = 0.5 kg)
-            mass *= 0.005
+            return raw * 0.005
+
+        mass = to_kilograms(mass)
 
         self.update_predefined_sensor(
             SensorLibrary.MASS_NON_STABILIZED__MASS_KILOGRAMS, mass
@@ -2654,8 +2789,15 @@ class XiaomiBluetoothDeviceData(BluetoothData):
         # Handling stabilization sensor based on weight status
         if mass_stabilized and not mass_removed and mass > 0:
             self.update_predefined_sensor(SensorLibrary.MASS__MASS_KILOGRAMS, mass)
-            if impedance_stabilized:
+            if impedance_valid:
                 self.update_predefined_sensor(SensorLibrary.IMPEDANCE__OHM, impedance)
+            if clock := _scale_v2_clock(data[2:9]):
+                self._scale_v2_locked_weight = raw_mass
+                self.update_predefined_sensor(
+                    SensorLibrary.TIMESTAMP__NONE, self._scale_v2_aware(clock)
+                )
+            else:
+                self._scale_v2_clear_timestamp()
 
             self.update_binary_sensor(
                 key=ExtendedBinarySensorDeviceClass.STABILIZED,
@@ -2663,6 +2805,15 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                 device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
                 native_value=True,
             )
+        elif completed_mass:
+            self.update_predefined_sensor(
+                SensorLibrary.MASS__MASS_KILOGRAMS, to_kilograms(completed_mass)
+            )
+            self.update_predefined_sensor(SensorLibrary.IMPEDANCE__OHM, impedance)
+            # The clock runs again on step-off: keep the time of the locked
+            # frame only if it was this weighing's
+            if completed_mass != self._scale_v2_locked_weight:
+                self._scale_v2_clear_timestamp()
         else:
             # Scale is measuring / not stabilized yet
             if mass > 0:
@@ -2672,6 +2823,25 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                     device_class=ExtendedBinarySensorDeviceClass.STABILIZED,
                     native_value=False,
                 )
+
+        status = _scale_v2_measurement_status(
+            impedance,
+            mass,
+            mass_stabilized,
+            mass_removed,
+            impedance_valid,
+            self._scale_v2_status,
+            bool(control_bytes[0] & 0x04),
+        )
+        if status is not None:
+            self._scale_v2_status = status
+            self.update_sensor(
+                key=ExtendedSensorDeviceClass.MEASUREMENT_STATUS,
+                name="Measurement Status",
+                device_class=ExtendedSensorDeviceClass.MEASUREMENT_STATUS,
+                native_unit_of_measurement=None,
+                native_value=status,
+            )
 
         return True
 
@@ -2793,6 +2963,23 @@ class XiaomiBluetoothDeviceData(BluetoothData):
             # kind of device we are
             return False
 
+        scale_v2_frame = service_info.service_data.get(SERVICE_SCALE2)
+        if scale_v2_frame is not None:
+            if not self.scale_v2_live_step_off:
+                return False
+            self._scale_v2_clock_due = (
+                self.scale_v2_auto_clock_sync
+                and _scale_v2_clock_needs_sync(
+                    scale_v2_frame, last_poll, self._scale_v2_now()
+                )
+            )
+            versions_due = not self._scale_v2_versions_read and (
+                last_poll is None or last_poll > TIMEOUT_1HOUR
+            )
+            return (
+                self.scale_v2_change_pending or self._scale_v2_clock_due or versions_due
+            )
+
         if self.device_id not in [0x03BC, 0x0098]:
             return False
 
@@ -2816,6 +3003,8 @@ class XiaomiBluetoothDeviceData(BluetoothData):
 
             self.set_device_sw_version(payload[2:].decode("utf-8"))
             self.update_predefined_sensor(SensorLibrary.BATTERY__PERCENTAGE, payload[0])
+        elif self.is_scale_v2:
+            await self._async_poll_scale_v2(ble_device)
 
         return self._finish_update()
 
@@ -2838,3 +3027,160 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                 f"Setting the time is not supported for {self.device_type}"
             )
         await async_set_lywsd02_time(ble_device, dt)
+
+    def _scale_v2_now(self) -> datetime.datetime:
+        """Return the wall time the scale clock should show."""
+        return datetime.datetime.now(self.scale_v2_timezone).replace(tzinfo=None)
+
+    def _scale_v2_aware(self, clock: datetime.datetime) -> datetime.datetime:
+        """Attach the scale time zone to a decoded clock."""
+        if self.scale_v2_timezone is None:
+            return clock.astimezone()
+        return clock.replace(tzinfo=self.scale_v2_timezone)
+
+    def _scale_v2_clear_timestamp(self) -> None:
+        """Drop the time of an earlier weighing, so it is not paired with this one."""
+        if self._scale_v2_locked_weight is not None:
+            self._scale_v2_locked_weight = None
+            self.update_predefined_sensor(SensorLibrary.TIMESTAMP__NONE, None)
+
+    def scale_v2_diagnostics(self) -> dict[str, Any]:
+        """Return the MiScale V2 state behind the next connection, no weights."""
+        frame = self._scale_v2_frame
+        clock = drift = None
+        if frame is not None:
+            clock = "{:04d}-{:02d}-{:02d}T{:02d}:{:02d}:{:02d}".format(
+                int.from_bytes(frame[2:4], "little"), *frame[4:9]
+            )
+            decoded = _scale_v2_clock(frame[2:9])
+            # The clock is frozen while a weight is locked
+            running = not frame[1] & 0x20 or frame[1] & 0x80
+            if decoded and running and self._scale_v2_frame_at:
+                drift = round((decoded - self._scale_v2_frame_at).total_seconds())
+        last_poll = self._scale_v2_last_poll
+        return {
+            "unit": self.scale_v2_unit,
+            "requested_unit": self.scale_v2_requested_unit,
+            "clock_sync_requested": self.scale_v2_clock_sync_requested,
+            "clock_reset_requested": self.scale_v2_clock_reset_requested,
+            "auto_clock_sync": self.scale_v2_auto_clock_sync,
+            "change_pending": self.scale_v2_change_pending,
+            "loaded": self._scale_v2_loaded,
+            "measurement_status": self._scale_v2_status,
+            "versions_read": self._scale_v2_versions_read,
+            "clock_sync_due": self._scale_v2_clock_due,
+            "clock": clock,
+            "clock_drift_seconds": drift,
+            "last_poll": last_poll.isoformat() if last_poll else None,
+            "last_poll_error": self._scale_v2_last_poll_error,
+        }
+
+    @property
+    def scale_v2_change_pending(self) -> bool:
+        """Return True if a change waits for the next step-off."""
+        return (
+            self.scale_v2_clock_sync_requested
+            or self.scale_v2_clock_reset_requested
+            or self.scale_v2_requested_unit is not None
+        )
+
+    def request_scale_v2_clock_sync(self) -> None:
+        """Set the clock on the next step-off and resume the automatic sync."""
+        self.scale_v2_clock_sync_requested = True
+        self.scale_v2_clock_reset_requested = False
+        self.scale_v2_auto_clock_sync = True
+
+    def request_scale_v2_clock_reset(self) -> None:
+        """Reset the clock to 1970 on the next step-off, pause the automatic sync."""
+        self.scale_v2_clock_reset_requested = True
+        self.scale_v2_clock_sync_requested = False
+        self.scale_v2_auto_clock_sync = False
+
+    def request_scale_v2_unit(self, unit: str) -> None:
+        """Switch the display unit on the next step-off."""
+        if unit not in SCALE_V2_UNITS:
+            raise ValueError(f"Unknown scale unit {unit}")
+        self.scale_v2_requested_unit = None if unit == self.scale_v2_unit else unit
+        self._scale_v2_unit_write_failures = 0
+
+    async def _async_poll_scale_v2(self, ble_device: BLEDevice) -> None:
+        """Write pending clock and unit changes, read the versions.
+
+        Only a failed clock write fails the poll. A request made while the
+        poll runs stays pending for the next one.
+        """
+        errors: list[str] = []
+        try:
+            client = await establish_connection(
+                BleakClient, ble_device, ble_device.address
+            )
+            try:
+                await self._async_write_scale_v2_clock(client)
+                await self._async_write_scale_v2_unit(client, errors)
+                await self._async_read_scale_v2_versions(client, errors)
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception as err:  # keep the result of the poll
+                    _LOGGER.debug("%s: disconnect failed: %s", ble_device.address, err)
+        except Exception as err:
+            errors.insert(0, f"{type(err).__name__}: {err}")
+            raise
+        finally:
+            self._scale_v2_last_poll_error = "; ".join(errors) or None
+            self._scale_v2_last_poll = datetime.datetime.now().astimezone()
+
+    async def _async_write_scale_v2_clock(self, client: BleakClient) -> None:
+        reset = self.scale_v2_clock_reset_requested
+        if reset or self.scale_v2_clock_sync_requested or self._scale_v2_clock_due:
+            # Chosen once connected, so the connection time is not lost
+            when = SCALE_V2_FACTORY_CLOCK if reset else self._scale_v2_now()
+            await client.write_gatt_char(
+                CHARACTERISTIC_CURRENT_TIME, _current_time_payload(when), response=True
+            )
+            # Clear only what was written: the other request stays pending
+            if reset:
+                self.scale_v2_clock_reset_requested = False
+            else:
+                self.scale_v2_clock_sync_requested = False
+        self._scale_v2_clock_due = False
+
+    async def _async_write_scale_v2_unit(
+        self, client: BleakClient, errors: list[str]
+    ) -> None:
+        if not (unit := self.scale_v2_requested_unit):
+            return
+        try:
+            # Settled by the next broadcast, which reports the unit
+            await client.write_gatt_char(
+                CHARACTERISTIC_SCALE2_CONFIG,
+                bytes([0x06, 0x04, 0x00, SCALE_V2_UNITS[unit]]),
+                response=True,
+            )
+        except (BleakError, asyncio.TimeoutError) as err:
+            self._scale_v2_unit_write_failures += 1
+            errors.append(f"unit write: {type(err).__name__}: {err}")
+            if self._scale_v2_unit_write_failures >= SCALE_V2_MAX_UNIT_WRITES:
+                # Give up rather than connect after every weighing
+                self.scale_v2_requested_unit = None
+                self._scale_v2_unit_write_failures = 0
+        else:
+            self._scale_v2_unit_write_failures = 0
+
+    async def _async_read_scale_v2_versions(
+        self, client: BleakClient, errors: list[str]
+    ) -> None:
+        read = 0
+        for uuid, setter in (
+            (CHARACTERISTIC_SOFTWARE_REVISION, self.set_device_sw_version),
+            (CHARACTERISTIC_HARDWARE_REVISION, self.set_device_hw_version),
+        ):
+            try:
+                value = await client.read_gatt_char(uuid)
+            except (BleakError, asyncio.TimeoutError) as err:
+                errors.append(f"read {uuid[4:8]}: {type(err).__name__}: {err}")
+                continue
+            setter(value.decode("utf-8", errors="replace").strip("\x00 "))
+            read += 1
+        # Retried on a later step-off until both are read
+        self._scale_v2_versions_read = read == 2

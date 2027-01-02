@@ -5,6 +5,7 @@ from enum import Enum
 from sensor_state_data import BaseDeviceClass
 
 TIMEOUT_1DAY = 86400
+TIMEOUT_1HOUR = 3600
 
 SERVICE_MIBEACON = "0000fe95-0000-1000-8000-00805f9b34fb"
 SERVICE_HHCCJCY10 = "0000fd50-0000-1000-8000-00805f9b34fb"
@@ -17,6 +18,12 @@ CHARACTERISTIC_BATTERY = "00001a02-0000-1000-8000-00805f9b34fb"
 
 # Writing to this characteristic sets the time on a LYWSD02 / LYWSD02MMC clock
 CHARACTERISTIC_LYWSD02_TIME = "ebe0ccb7-7a0a-4b0c-8a1a-6ff2997da3a6"
+
+# MiScale V2: Current Time, revisions and the vendor settings (unit)
+CHARACTERISTIC_CURRENT_TIME = "00002a2b-0000-1000-8000-00805f9b34fb"
+CHARACTERISTIC_HARDWARE_REVISION = "00002a27-0000-1000-8000-00805f9b34fb"
+CHARACTERISTIC_SOFTWARE_REVISION = "00002a28-0000-1000-8000-00805f9b34fb"
+CHARACTERISTIC_SCALE2_CONFIG = "00001542-0000-3512-2118-0009af100700"
 
 
 class EncryptionScheme(Enum):
@@ -119,3 +126,6 @@ class ExtendedSensorDeviceClass(BaseDeviceClass):
 
     # Pressure Not Present Duration
     PRESSURE_NOT_PRESENT_DURATION = "pressure_not_present_duration"
+
+    # Progress of a body composition scale measurement
+    MEASUREMENT_STATUS = "measurement_status"
