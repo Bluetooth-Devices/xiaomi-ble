@@ -140,6 +140,10 @@ DEVICE_TYPES: dict[int, DeviceEntry] = {
         name="Temperature/Humidity Sensor",
         model="MJWSD06MMC",
     ),
+    0x9AB9: DeviceEntry(
+        name="Temperature/Humidity Sensor",
+        model="MJWSD07MMC",
+    ),
     0x5DB1: DeviceEntry(
         name="Temperature/Humidity Sensor",
         model="MBS17",
