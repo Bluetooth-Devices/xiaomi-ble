@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock, Mock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from bleak.exc import BleakError
@@ -8480,8 +8481,184 @@ def test_Xiaomi_Scale2_poll_survives_unreadable_versions():
     client = _scale2_client()
     client.read_gatt_char = AsyncMock(side_effect=BleakError("read failed"))
     _scale2_poll(device, client)
+    diagnostics = device.scale_v2_diagnostics()
+    assert not diagnostics["versions_read"]
+    assert diagnostics["last_poll_error"] == (
+        "read 2a28: BleakError: read failed; read 2a27: BleakError: read failed"
+    )
+
+
+def test_Xiaomi_Scale2_versions_retried_until_both_read():
+    device = XiaomiBluetoothDeviceData()
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+    client = _scale2_client()
+    client.read_gatt_char = AsyncMock(
+        side_effect=lambda uuid: (
+            b"V1.0.0.12" if uuid.startswith("00002a28") else _raise(BleakError("x"))
+        )
+    )
+    update = _scale2_poll(device, client)
+    assert update.devices[None].sw_version == "V1.0.0.12"
     assert not device.scale_v2_diagnostics()["versions_read"]
+    assert (
+        device.scale_v2_diagnostics()["last_poll_error"] == "read 2a27: BleakError: x"
+    )
+    # Still due on the next weighing an hour later
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+
+
+def _raise(err: Exception) -> Any:
+    raise err
+
+
+def test_Xiaomi_Scale2_wake_up_after_step_off_does_not_poll():
+    """A lone step-off then a wake-up frame: the weighing starts, no connection."""
+    device = XiaomiBluetoothDeviceData()
+    device.update(_scale2_service_info(SCALE2_WEIGHING_2026))
+    device.update(_scale2_service_info(SCALE2_STEP_OFF_2026_LIVE))
+    device.request_scale_v2_unit("lb")
+    # Same junk weight as the step-off, removed flag cleared
+    wake_up = _scale2_service_info(bytes.fromhex("0204ea070c1f132b2a00005212"))
+    device.update(wake_up)
+    assert not device.poll_needed(wake_up, None)
+
+
+@pytest.mark.parametrize("first", ["sync", "reset"])
+def test_Xiaomi_Scale2_clock_request_during_poll_kept(first):
+    """A clock request made while the other one is written stays pending."""
+    device = XiaomiBluetoothDeviceData()
+    if first == "sync":
+        device.request_scale_v2_clock_sync()
+        later = device.request_scale_v2_clock_reset
+    else:
+        device.request_scale_v2_clock_reset()
+        later = device.request_scale_v2_clock_sync
+    assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+    client = _scale2_client()
+    client.write_gatt_char = AsyncMock(side_effect=lambda *args, **kwargs: later())
+    _scale2_poll(device, client)
+    client.write_gatt_char.assert_awaited_once()
+    assert device.scale_v2_change_pending
+    assert device.scale_v2_clock_reset_requested is (first == "sync")
+    assert device.scale_v2_clock_sync_requested is (first == "reset")
+
+
+def test_Xiaomi_Scale2_clock_chosen_once_connected():
+    """The time written is the time after the connection, not before."""
+    device = _scale2_step_off_with_unset_clock()
+    client = _scale2_client()
+    current = [datetime.datetime(2026, 12, 31, 19, 10, 0)]
+
+    class FakeDatetime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return current[0]
+
+    async def connect(*args):
+        current[0] += datetime.timedelta(seconds=41)  # retries
+        return client
+
+    with (
+        patch("xiaomi_ble.parser.datetime.datetime", FakeDatetime),
+        patch("xiaomi_ble.parser.establish_connection", connect),
+    ):
+        asyncio.run(device.async_poll(Mock(address="50:FB:19:1B:B5:DC")))
+    assert client.write_gatt_char.await_args.args[1] == bytes.fromhex(
+        "ea070c1f130a29000001"
+    )
+
+
+def test_Xiaomi_Scale2_unit_write_failure_does_not_fail_poll():
+    """An unanswered unit write is recorded, retried, then dropped."""
+    device = XiaomiBluetoothDeviceData()
+    device.request_scale_v2_unit("lb")
+    for attempt in range(3):
+        assert _scale2_weigh(device, SCALE2_CLOCK_RIGHT)
+        client = _scale2_client()
+        client.write_gatt_char = AsyncMock(side_effect=asyncio.TimeoutError)
+        update = _scale2_poll(device, client)
+        assert update.devices[None].hw_version == "V0.24.131.09"
+        assert device.scale_v2_diagnostics()["last_poll_error"] == (
+            "unit write: TimeoutError: "
+        )
+        assert device.scale_v2_change_pending is (attempt < 2)
+
+
+def test_Xiaomi_Scale2_disconnect_failure_keeps_poll_result():
+    device = _scale2_step_off_with_unset_clock()
+    client = _scale2_client()
+    client.disconnect = AsyncMock(side_effect=BleakError("disconnect failed"))
+    _scale2_poll(device, client)
     assert device.scale_v2_diagnostics()["last_poll_error"] is None
+
+    device = _scale2_step_off_with_unset_clock()
+    client.write_gatt_char = AsyncMock(side_effect=BleakError("write failed"))
+    with pytest.raises(BleakError, match="write failed"):
+        _scale2_poll(device, client)
+    assert device.scale_v2_diagnostics()["last_poll_error"] == (
+        "BleakError: write failed"
+    )
+
+
+def test_Xiaomi_Scale2_timestamp_not_carried_to_next_weighing(zurich_local_time):
+    device = XiaomiBluetoothDeviceData()
+    # Locked frame of a dated weighing, 84.80 kg, then its own step-off
+    update = device.update(
+        _scale2_service_info(bytes.fromhex("0226ea070c1f130b08cb014042"))
+    )
+    locked = update.entity_values[KEY_TIMESTAMP].native_value
+    update = device.update(
+        _scale2_service_info(bytes.fromhex("02a6ea070c1f130b0acb014042"))
+    )
+    assert update.entity_values[KEY_TIMESTAMP].native_value == locked
+
+    # Next weighing seen only from its step-off frame, 94.35 kg
+    update = device.update(
+        _scale2_service_info(bytes.fromhex("02a6eb0701010b28344902b649"))
+    )
+    assert update.entity_values[KEY_MASS].native_value == 94.35
+    assert update.entity_values[KEY_TIMESTAMP].native_value is None
+
+    # A dated weighing, then one locked with the clock back at 1970
+    device.update(_scale2_service_info(bytes.fromhex("0226ea070c1f130b08cb014042")))
+    update = device.update(
+        _scale2_service_info(bytes.fromhex("0226b2070a1b020d1ccb014042"))
+    )
+    assert update.entity_values[KEY_TIMESTAMP].native_value is None
+
+
+def test_Xiaomi_Scale2_timezone(zurich_local_time):
+    """The scale clock follows the time zone given, not the process one."""
+    device = XiaomiBluetoothDeviceData()
+    device.scale_v2_timezone = ZoneInfo("America/New_York")
+    update = device.update(
+        _scale2_service_info(bytes.fromhex("0226ea070c1f130b08cb014042"))
+    )
+    assert update.entity_values[KEY_TIMESTAMP].native_value == datetime.datetime(
+        2027, 1, 1, 0, 11, 8, tzinfo=datetime.timezone.utc
+    )
+
+    class FakeDatetime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            utc = datetime.datetime(2027, 1, 1, 0, 10, 41, tzinfo=datetime.timezone.utc)
+            return utc.astimezone(tz) if tz else utc.astimezone().replace(tzinfo=None)
+
+    device = _scale2_step_off_with_unset_clock()
+    device.scale_v2_timezone = ZoneInfo("America/New_York")
+    client = _scale2_client()
+    with patch("xiaomi_ble.parser.datetime.datetime", FakeDatetime):
+        _scale2_poll(device, client)
+    assert client.write_gatt_char.await_args.args[1] == bytes.fromhex(
+        "ea070c1f130a29000001"
+    )
+
+
+def test_Xiaomi_Scale2_impedance_status_code_not_published():
+    """A status code is never published as an impedance, whatever the flags."""
+    update = _scale2_update("0226ea070c1f130b08fdff4042")
+    assert update.entity_values[KEY_MASS].native_value == 84.8
+    assert KEY_IMPEDANCE not in update.entity_values
 
 
 def test_poll_unchanged_for_other_devices():
