@@ -2810,12 +2810,38 @@ class XiaomiBluetoothDeviceData(BluetoothData):
                 battery_char = client.services.get_characteristic(
                     CHARACTERISTIC_BATTERY
                 )
-                payload = await client.read_gatt_char(battery_char)
+                if battery_char is None:
+                    # Incomplete GATT discovery can omit the battery characteristic.
+                    # Reconnect once without the services cache and try again.
+                    _LOGGER.debug(
+                        "Battery characteristic missing for %s; "
+                        "reconnecting without services cache",
+                        ble_device.address,
+                    )
+                    await client.disconnect()
+                    client = await establish_connection(
+                        BleakClient,
+                        ble_device,
+                        ble_device.address,
+                        use_services_cache=False,
+                    )
+                    battery_char = client.services.get_characteristic(
+                        CHARACTERISTIC_BATTERY
+                    )
+                if battery_char is None:
+                    _LOGGER.debug(
+                        "Battery characteristic still missing for %s; "
+                        "skipping battery poll",
+                        ble_device.address,
+                    )
+                else:
+                    payload = await client.read_gatt_char(battery_char)
+                    self.set_device_sw_version(payload[2:].decode("utf-8"))
+                    self.update_predefined_sensor(
+                        SensorLibrary.BATTERY__PERCENTAGE, payload[0]
+                    )
             finally:
                 await client.disconnect()
-
-            self.set_device_sw_version(payload[2:].decode("utf-8"))
-            self.update_predefined_sensor(SensorLibrary.BATTERY__PERCENTAGE, payload[0])
 
         return self._finish_update()
 
