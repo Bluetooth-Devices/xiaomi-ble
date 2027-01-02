@@ -20,6 +20,7 @@ from sensor_state_data import (
 
 from .cloud import (
     XiaomiCloudBLEDevice,
+    XiaomiCloudCaptchaRequiredException,
     XiaomiCloudException,
     XiaomiCloudInvalidAuthenticationException,
     XiaomiCloudInvalidPasswordException,
@@ -46,6 +47,7 @@ __all__ = [
     "SensorValue",
     "Units",
     "XiaomiCloudBLEDevice",
+    "XiaomiCloudCaptchaRequiredException",
     "XiaomiCloudException",
     "XiaomiCloudInvalidAuthenticationException",
     "XiaomiCloudInvalidPasswordException",
