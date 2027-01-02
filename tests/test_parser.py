@@ -2461,6 +2461,53 @@ def test_Xiaomi_MJWSD06MMC_new_hw_revision():
     )
 
 
+def test_Xiaomi_MJWSD07MMC_temperature():
+    """Test Xiaomi parser for MJWSD07MMC temperature (product_id 0x9AB9).
+
+    The advertisement is synthetic (no physical device): the MJWSD06MMC
+    temperature payload re-encrypted under the MJWSD07MMC product_id, so it
+    must decode identically. See GH #416.
+    """
+    data_string = b"HY\xb9\x9a:\x06zb\x05\xfaJ\xa9\x12\x00\x00a,9z"
+    bindkey = "4d8f1373fb4d3bab557d0ebd1c78f8c4"
+    advertisement = bytes_to_service_info(data_string, address="A4:C1:38:80:15:07")
+    device = XiaomiBluetoothDeviceData(bindkey=bytes.fromhex(bindkey))
+    assert device.supported(advertisement)
+    assert device.bindkey_verified
+    assert device.update(advertisement) == SensorUpdate(
+        title="Temperature/Humidity Sensor 1507 (MJWSD07MMC)",
+        devices={
+            None: SensorDeviceInfo(
+                name="Temperature/Humidity Sensor 1507",
+                manufacturer="Xiaomi",
+                model="MJWSD07MMC",
+                hw_version=None,
+                sw_version="Xiaomi (MiBeacon V5 encrypted)",
+            )
+        },
+        entity_descriptions={
+            KEY_TEMPERATURE: SensorDescription(
+                device_key=KEY_TEMPERATURE,
+                device_class=DeviceClass.TEMPERATURE,
+                native_unit_of_measurement="°C",
+            ),
+            KEY_SIGNAL_STRENGTH: SensorDescription(
+                device_key=KEY_SIGNAL_STRENGTH,
+                device_class=DeviceClass.SIGNAL_STRENGTH,
+                native_unit_of_measurement="dBm",
+            ),
+        },
+        entity_values={
+            KEY_TEMPERATURE: SensorValue(
+                name="Temperature", device_key=KEY_TEMPERATURE, native_value=25.2
+            ),
+            KEY_SIGNAL_STRENGTH: SensorValue(
+                name="Signal Strength", device_key=KEY_SIGNAL_STRENGTH, native_value=-60
+            ),
+        },
+    )
+
+
 def test_Xiaomi_ESM787_discovery():
     """Test Xiaomi parser for the Yanmi ESM787 (product_id 0x78DB).
 
